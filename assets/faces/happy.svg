@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- ^ ^ closed-eye smile -->
+  <g stroke="#1b1512" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M166 266 Q190 232 214 266"/>
+    <path d="M298 266 Q322 232 346 266"/>
+    <path d="M216 330 Q256 372 296 330"/>
+  </g>
+  <g fill="#e88f7a" opacity="0.45"><ellipse cx="160" cy="312" rx="26" ry="14"/><ellipse cx="352" cy="312" rx="26" ry="14"/></g>
+</svg>

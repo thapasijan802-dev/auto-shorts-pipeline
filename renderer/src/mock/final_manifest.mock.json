@@ -1,0 +1,272 @@
+{
+  "fps": 24,
+  "width": 1080,
+  "height": 1920,
+  "audio": {
+    "voiceover": null,
+    "bgm": null
+  },
+  "scenes": [
+    {
+      "id": "scene_01",
+      "type": "3d_scene",
+      "start_frame": 0,
+      "duration_frames": 72,
+      "environment": "dim_studio",
+      "camera": {
+        "preset": "slow_push_in",
+        "target": "character_1"
+      },
+      "characters": [
+        {
+          "id": "character_1",
+          "nameplate": "THOM YORKE",
+          "shirt_color": "#2b2b2b",
+          "hair_glb": "assets/glb/hair_messy.glb",
+          "prop_glb": "assets/glb/acoustic_guitar.glb",
+          "emotion": "melancholy",
+          "action": "strum_slow"
+        }
+      ],
+      "sfx": null,
+      "title_overlay": {
+        "text": "CREEP",
+        "accent": "explained"
+      },
+      "location_tag": "OXFORD, 1992"
+    },
+    {
+      "id": "scene_02",
+      "type": "2d_insert",
+      "template": "taped_setlist",
+      "start_frame": 72,
+      "duration_frames": 48,
+      "data": {
+        "title": "SETLIST 1993",
+        "items": [
+          "YOU",
+          "CREEP",
+          "STOP WHISPERING",
+          "ANYONE CAN PLAY GUITAR"
+        ],
+        "cross_out_index": 1
+      },
+      "sfx": "assets/sfx/marker_scribble.wav"
+    },
+    {
+      "id": "scene_03",
+      "type": "2d_insert",
+      "template": "chart_card",
+      "start_frame": 120,
+      "duration_frames": 48,
+      "data": {
+        "title": "SINGLES CHART 1992",
+        "highlight": {
+          "rank": 78,
+          "title": "CREEP",
+          "artist": "Radiohead"
+        },
+        "accent": "circle"
+      },
+      "sfx": "assets/sfx/marker_scribble.wav"
+    },
+    {
+      "id": "scene_04",
+      "type": "2d_insert",
+      "template": "tally_counter",
+      "start_frame": 168,
+      "duration_frames": 60,
+      "data": {
+        "style": "tally",
+        "label": "requests *Creep*",
+        "count": 23,
+        "tag": "SAN FRANCISCO"
+      },
+      "sfx": "assets/sfx/chalk_tick.wav"
+    },
+    {
+      "id": "scene_05",
+      "type": "2d_insert",
+      "template": "tally_counter",
+      "start_frame": 228,
+      "duration_frames": 48,
+      "data": {
+        "style": "rolling",
+        "label": "",
+        "count": 1000000000,
+        "suffix": "views on YouTube"
+      },
+      "sfx": "assets/sfx/counter_tick.wav"
+    },
+    {
+      "id": "scene_06",
+      "type": "2d_insert",
+      "template": "polaroid_outro",
+      "start_frame": 276,
+      "duration_frames": 96,
+      "data": {
+        "caption": "Who made you feel like you didn't belong?",
+        "cta": "FOLLOW FOR THE NEXT SONG",
+        "photo_scene_id": "scene_01"
+      },
+      "sfx": "assets/sfx/shutter.wav"
+    }
+  ],
+  "captions": [
+    {
+      "word": "Radiohead",
+      "start_frame": 0,
+      "end_frame": 14
+    },
+    {
+      "word": "hated",
+      "start_frame": 16,
+      "end_frame": 26
+    },
+    {
+      "word": "this",
+      "start_frame": 28,
+      "end_frame": 37
+    },
+    {
+      "word": "song.",
+      "start_frame": 39,
+      "end_frame": 49
+    },
+    {
+      "word": "They",
+      "start_frame": 74,
+      "end_frame": 83
+    },
+    {
+      "word": "stopped",
+      "start_frame": 85,
+      "end_frame": 97
+    },
+    {
+      "word": "playing",
+      "start_frame": 99,
+      "end_frame": 111
+    },
+    {
+      "word": "it.",
+      "start_frame": 113,
+      "end_frame": 121
+    },
+    {
+      "word": "It",
+      "start_frame": 122,
+      "end_frame": 129
+    },
+    {
+      "word": "flopped",
+      "start_frame": 131,
+      "end_frame": 143
+    },
+    {
+      "word": "at",
+      "start_frame": 145,
+      "end_frame": 152
+    },
+    {
+      "word": "number",
+      "start_frame": 154,
+      "end_frame": 165
+    },
+    {
+      "word": "seventy-eight.",
+      "start_frame": 167,
+      "end_frame": 186
+    },
+    {
+      "word": "Then",
+      "start_frame": 172,
+      "end_frame": 181
+    },
+    {
+      "word": "one",
+      "start_frame": 183,
+      "end_frame": 191
+    },
+    {
+      "word": "DJ",
+      "start_frame": 193,
+      "end_frame": 200
+    },
+    {
+      "word": "kept",
+      "start_frame": 202,
+      "end_frame": 211
+    },
+    {
+      "word": "playing",
+      "start_frame": 213,
+      "end_frame": 225
+    },
+    {
+      "word": "it.",
+      "start_frame": 227,
+      "end_frame": 235
+    },
+    {
+      "word": "Now?",
+      "start_frame": 230,
+      "end_frame": 239
+    },
+    {
+      "word": "A",
+      "start_frame": 241,
+      "end_frame": 247
+    },
+    {
+      "word": "billion",
+      "start_frame": 249,
+      "end_frame": 261
+    },
+    {
+      "word": "views.",
+      "start_frame": 263,
+      "end_frame": 274
+    },
+    {
+      "word": "Who",
+      "start_frame": 280,
+      "end_frame": 288
+    },
+    {
+      "word": "made",
+      "start_frame": 290,
+      "end_frame": 299
+    },
+    {
+      "word": "you",
+      "start_frame": 301,
+      "end_frame": 309
+    },
+    {
+      "word": "feel",
+      "start_frame": 311,
+      "end_frame": 320
+    },
+    {
+      "word": "like",
+      "start_frame": 322,
+      "end_frame": 331
+    },
+    {
+      "word": "you",
+      "start_frame": 333,
+      "end_frame": 341
+    },
+    {
+      "word": "didn't",
+      "start_frame": 343,
+      "end_frame": 354
+    },
+    {
+      "word": "belong?",
+      "start_frame": 356,
+      "end_frame": 368
+    }
+  ]
+}

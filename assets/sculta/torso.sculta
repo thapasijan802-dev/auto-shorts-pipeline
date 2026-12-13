@@ -1,0 +1,3 @@
+# Peg-doll torso with neck stub. Pivot = hip line (z=0). Shoulders at z~0.88, neck top at z~1.08.
+torso = revolve([(0,0), (0.25,0), (0.30,0.06), (0.32,0.2), (0.32,0.7), (0.29,0.84), (0.2,0.93), (0,0.95)], segs=32) | mat("shirt", color=(0.17, 0.17, 0.17), roughness=0.95) | smooth()
+neck = revolve([(0,0.9), (0.1,0.9), (0.09,1.08), (0,1.08)], segs=16) | mat("skin", color=(0.86, 0.71, 0.56), roughness=0.9) | smooth()

@@ -1,0 +1,4 @@
+# Pella control plane (stages 1, 2, 4 + dispatch + Telegram bot). Low RAM, no node/Chromium/FFmpeg.
+google-genai==3.9.0
+edge-tts==7.4.2
+python-dotenv==1.2.4

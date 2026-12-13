@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""
+Stage 1 - Script & Director engine (Gemini Structured Outputs -> build/storyboard.json).
+
+The LLM writes the voiceover AND directs the visuals in one call. Visual choices are restricted
+to enums of what the renderer already supports (templates, emotions, actions, environments,
+camera presets, hair, props), so it only requests a brand-new Sculta prop when truly needed.
+
+Resilience:
+  - GEMINI_API_KEYS (comma-separated) rotate on 429 / quota / 5xx errors.
+  - GEMINI_MODEL is tried first, then GEMINI_FALLBACK_MODELS, on 404 "model not available".
+  - Output is validated (word count, 5-beat order, visual-reset rule). It gets one repair
+    round-trip with the exact problems listed.
+
+Usage:  python orchestrator/1_script_gen.py "Why Creep by Radiohead almost ruined them"
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Literal, Optional
+
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILD = ROOT / "build"
+load_dotenv(ROOT / ".env")
+
+# each model has its own free-tier quota pool, so a longer chain survives busy days
+DEFAULT_FALLBACK_MODELS = "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-2.5-flash-lite"
+REQUEST_TIMEOUT_MS = 120_000
+
+# ---------------------------------------------------------------- enums (mirror renderer/src/types/manifest.ts)
+Beat = Literal["hook", "setup", "conflict", "breakout", "irony_cta"]
+Emotion = Literal["neutral", "melancholy", "angry", "singing", "happy"]
+Action = Literal["idle", "nod", "sway", "strum_slow", "strum_fast", "sing"]
+Environment = Literal["dim_studio", "dark_stage", "doorway"]
+CameraPreset = Literal["static", "slow_push_in", "pull_back_crane"]
+Template = Literal["taped_setlist", "chart_card", "tally_counter", "polaroid_outro"]
+Hair = Literal["hair_cap", "hair_messy"]
+BASE_PROPS = ["acoustic_guitar", "mic_stand"]
+BEAT_ORDER = ["hook", "setup", "conflict", "breakout", "irony_cta"]
+
+
+class Character(BaseModel):
+    nameplate: Optional[str] = Field(None, description="Real person's name in CAPS for the tape label, only the first time they appear")
+    shirt_color: str = Field(description="hex like #3a3a3a; muted, mid-tone (not near-black)")
+    hair: Hair
+    prop: Optional[str] = Field(None, description=f"one of {BASE_PROPS}, a new_props name, or null")
+    emotion: Emotion
+    action: Action
+
+
+class SceneOut(BaseModel):
+    beat: Beat
+    narration: str = Field(description="The exact voiceover words spoken during this scene (5-16 words)")
+    type: Literal["3d_scene", "2d_insert"]
+    # 3D scene fields
+    environment: Optional[Environment] = None
+    camera: Optional[CameraPreset] = None
+    characters: Optional[list[Character]] = None
+    location_tag: Optional[str] = Field(None, description="CAPS place/date tag e.g. 'SEATTLE, 1991'")
+    # 2D insert fields (flat, so structured output stays simple; filled per template)
+    template: Optional[Template] = None
+    setlist_title: Optional[str] = None
+    setlist_items: Optional[list[str]] = None
+    cross_out_index: Optional[int] = None
+    chart_title: Optional[str] = None
+    chart_rank: Optional[int] = None
+    chart_song: Optional[str] = None
+    chart_artist: Optional[str] = None
+    tally_style: Optional[Literal["tally", "rolling"]] = None
+    tally_label: Optional[str] = Field(None, description="wrap the key word in *asterisks* for gold")
+    tally_count: Optional[int] = None
+    tally_tag: Optional[str] = None
+    tally_suffix: Optional[str] = None
+    polaroid_caption: Optional[str] = Field(None, description="The emotional comment-bait question")
+    polaroid_cta: Optional[str] = None
+
+
+class NewProp(BaseModel):
+    name: str = Field(description="snake_case")
+    sculta: str = Field(description="Sculta-Pipe source following the conventions")
+
+
+class StoryboardOut(BaseModel):
+    title: str = Field(description="Hook header word(s) in CAPS, e.g. 'CREEP'")
+    title_accent: str = Field(description="Short handwritten accent, e.g. 'explained'")
+    scenes: list[SceneOut]
+    new_props: list[NewProp] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------- prompt
+SYSTEM = """You are the writer-director of 55-second vertical storytelling shorts about music and history,
+in a calm, intimate, slightly melancholic narrator voice (not hyped).
+
+VOICEOVER (the concatenated `narration` of all scenes):
+- 140-150 words total (this narrator reads ~2.7 words/sec, so 140+ words is needed for a 52-58s video). Short punchy sentences, micro-pauses ("Too depressing. It flopped.").
+- Strict 5-beat arc, in order, labelled with `beat`:
+  1 hook (0-4s): state the subject and the paradox immediately.
+  2 setup (4-18s): backstory.
+  3 conflict (18-34s): the flop, the struggle.
+  4 breakout (34-48s): the twist that changed everything.
+  5 irony_cta (48-58s): the irony, then an emotional comment-bait question.
+- FACTS: only use well-documented facts. Never invent quotes, chart positions, numbers, dates or
+  places. If unsure of a figure, leave it out or phrase it without the number.
+
+VISUALS (one scene per narration chunk):
+- Each scene's narration is 5-16 words (about 2-6 seconds of speech). 10-16 scenes total.
+- Visual reset rule: alternate `3d_scene` and `2d_insert`; never 3 scenes of the same type in a row.
+- Scene 1 is a 3d_scene. The LAST scene is a 2d_insert `polaroid_outro` whose polaroid_caption is the
+  comment-bait question and polaroid_cta is like "FOLLOW FOR THE NEXT SONG".
+- 3d_scene: minimalist peg-doll characters (1-3). Use `nameplate` for a real person the first time they appear.
+  Use location_tag for a place/date when the story moves somewhere. Props: acoustic_guitar, mic_stand, or null.
+- 2d_insert templates (fill ONLY that template's fields):
+  * taped_setlist: setlist_title, setlist_items (3-5 CAPS), cross_out_index
+  * chart_card: chart_title (e.g. "SINGLES CHART 1992"), chart_rank, chart_song, chart_artist
+  * tally_counter: tally_style "tally" (tally_count <= 30, tally_label, optional tally_tag place) or
+    "rolling" (big number like 1000000000, tally_suffix e.g. "views on YouTube", tally_label may be "")
+  * polaroid_outro: polaroid_caption, polaroid_cta
+- Only invent a new prop (new_props) if the story truly needs an object that isn't available.
+  Its Sculta source must follow: Z-up, metres, front faces -Y, origin = floor contact point, named
+  materials via mat("name", color=(r,g,b)), each part a separate named line, under 3000 triangles,
+  primitives box/cyl/sphere/cone/torus with | move(x,y,z) | rot(deg,deg,deg). cyl/box are centred on their origin.
+"""
+
+
+def build_prompt(topic: str, problems: list[str] | None = None, previous: str | None = None) -> str:
+    p = f"Topic: {topic}\n\nWrite the storyboard."
+    if problems:
+        p += (
+            "\n\nYour previous storyboard had these problems. Fix ALL of them and return the full corrected storyboard:\n- "
+            + "\n- ".join(problems)
+            + f"\n\nPrevious storyboard:\n{previous}"
+        )
+    return p
+
+
+# ---------------------------------------------------------------- Gemini call with key/model fallback
+class AllKeysExhausted(RuntimeError):
+    pass
+
+
+def _keys() -> list[str]:
+    raw = os.environ.get("GEMINI_API_KEYS") or os.environ.get("GEMINI_API_KEY") or ""
+    keys = [k.strip() for k in raw.split(",") if k.strip()]
+    if not keys:
+        raise RuntimeError("Set GEMINI_API_KEYS in .env (comma-separated)")
+    return keys
+
+
+def _models() -> list[str]:
+    primary = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash").strip()
+    fallbacks = os.environ.get("GEMINI_FALLBACK_MODELS", DEFAULT_FALLBACK_MODELS)
+    out: list[str] = []
+    for m in [primary, *fallbacks.split(",")]:
+        m = m.strip()
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
+def _status(e: Exception) -> int | None:
+    code = getattr(e, "code", None) or getattr(e, "status_code", None)
+    if isinstance(code, int):
+        return code
+    m = re.match(r"\s*(\d{3})\b", str(e))
+    return int(m.group(1)) if m else None
+
+
+def storyboard_config() -> types.GenerateContentConfig:
+    return types.GenerateContentConfig(
+        system_instruction=SYSTEM,
+        response_mime_type="application/json",
+        response_schema=StoryboardOut,
+        temperature=0.8,
+    )
+
+
+def call_gemini(prompt: str, log=print, config: types.GenerateContentConfig | None = None, raw: list | None = None) -> tuple[str, str]:
+    """Return (text, model_used). Rotates keys on quota/5xx/timeouts, models on 404.
+    Default config = structured storyboard output; the fact-checker passes a grounded config."""
+    keys = _keys()
+    config = config or storyboard_config()
+    errors: list[str] = []
+    for model in _models():
+        model_missing = False
+        for i, key in enumerate(keys):
+            # keep a reference (an inline client is GC'd mid-request); hard timeout so a stalled
+            # connection rotates to the next key instead of hanging the pipeline
+            client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_MS))
+            try:
+                resp = client.models.generate_content(model=model, contents=prompt, config=config)
+                if not resp.text:
+                    raise RuntimeError("empty response")
+                if raw is not None:
+                    raw.append(resp)  # lets callers read grounding metadata (sources)
+                return resp.text, model
+            except Exception as e:  # noqa: BLE001
+                code = _status(e)
+                msg = str(e).replace(key, "<key>")[:160]
+                errors.append(f"{model} key[{i}]: {msg}")
+                if code == 404:
+                    log(f"  model {model} unavailable -> next model")
+                    model_missing = True
+                    break
+                timed_out = "timeout" in type(e).__name__.lower() or "timed out" in msg.lower()
+                if code in (429, 500, 502, 503, 504) or "RESOURCE_EXHAUSTED" in msg or timed_out:
+                    log(f"  key[{i}] on {model}: {code or 'quota'} -> rotating key")
+                    time.sleep(1.5)
+                    continue
+                raise  # auth/schema errors: fail loudly, don't burn other keys
+        if not model_missing:
+            # every key hit quota on a model that exists; still try the next model (separate quota)
+            log(f"  all keys exhausted on {model} -> next model")
+    raise AllKeysExhausted("All Gemini keys/models failed:\n  " + "\n  ".join(errors))
+
+
+# ---------------------------------------------------------------- validation + conversion
+def words_in(text: str) -> int:
+    return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'’\-]*", text))
+
+
+def validate(sb: StoryboardOut) -> list[str]:
+    problems: list[str] = []
+    total = sum(words_in(s.narration) for s in sb.scenes)
+    if not 136 <= total <= 156:
+        problems.append(f"Voiceover is {total} words; it must be 140-150.")
+    beats = [s.beat for s in sb.scenes]
+    seen = [b for i, b in enumerate(beats) if i == 0 or beats[i - 1] != b]
+    if seen != BEAT_ORDER:
+        problems.append(f"Beats must appear once each, in order {BEAT_ORDER}; got {seen}.")
+    if sb.scenes and sb.scenes[0].type != "3d_scene":
+        problems.append("Scene 1 must be a 3d_scene.")
+    if not sb.scenes or sb.scenes[-1].template != "polaroid_outro":
+        problems.append("The last scene must be a polaroid_outro 2d_insert.")
+    run = 1
+    for a, b in zip(sb.scenes, sb.scenes[1:]):
+        run = run + 1 if a.type == b.type else 1
+        if run >= 3:
+            problems.append("Visual reset rule broken: 3+ consecutive scenes of the same type.")
+            break
+    prop_names = set(BASE_PROPS) | {p.name for p in sb.new_props}
+    for i, s in enumerate(sb.scenes, 1):
+        n = words_in(s.narration)
+        if not 3 <= n <= 18:
+            problems.append(f"Scene {i} narration has {n} words (needs 5-16).")
+        if s.type == "3d_scene" and not s.characters:
+            problems.append(f"Scene {i} is a 3d_scene with no characters.")
+        if s.type == "2d_insert" and not s.template:
+            problems.append(f"Scene {i} is a 2d_insert with no template.")
+        for c in s.characters or []:
+            if c.prop and c.prop not in prop_names:
+                problems.append(f"Scene {i} uses unknown prop '{c.prop}' (use {sorted(prop_names)} or null).")
+        t = s.template
+        if t == "taped_setlist" and not s.setlist_items:
+            problems.append(f"Scene {i} taped_setlist needs setlist_items.")
+        if t == "chart_card" and not (s.chart_rank and s.chart_song):
+            problems.append(f"Scene {i} chart_card needs chart_rank and chart_song.")
+        if t == "tally_counter" and s.tally_count is None:
+            problems.append(f"Scene {i} tally_counter needs tally_count.")
+        if t == "polaroid_outro" and not s.polaroid_caption:
+            problems.append(f"Scene {i} polaroid_outro needs polaroid_caption.")
+    return problems
+
+
+def _hex(c: str) -> str:
+    return c if re.fullmatch(r"#[0-9a-fA-F]{6}", c or "") else "#3a3a3a"
+
+
+def to_storyboard(sb: StoryboardOut, topic: str, model: str) -> dict:
+    """Convert the LLM output into the storyboard contract Stage 3/4 consume."""
+    scenes = []
+    first_3d_id = None
+    for i, s in enumerate(sb.scenes, 1):
+        sid = f"scene_{i:02d}"
+        base = {"id": sid, "beat": s.beat, "narration": s.narration.strip(), "type": s.type}
+        if i == 1:
+            base["title_overlay"] = {"text": sb.title.upper(), "accent": sb.title_accent}
+        if s.type == "3d_scene":
+            first_3d_id = first_3d_id or sid
+            base.update(
+                environment=s.environment or "dim_studio",
+                camera={"preset": s.camera or "slow_push_in", "target": "character_1"},
+                location_tag=s.location_tag,
+                characters=[
+                    {
+                        "id": f"character_{j}",
+                        "nameplate": c.nameplate,
+                        "shirt_color": _hex(c.shirt_color),
+                        "hair_glb": f"assets/glb/{c.hair}.glb",
+                        "prop_glb": f"assets/glb/{c.prop}.glb" if c.prop else None,
+                        "emotion": c.emotion,
+                        "action": c.action,
+                    }
+                    for j, c in enumerate(s.characters or [], 1)
+                ],
+            )
+        else:
+            t = s.template
+            if t == "taped_setlist":
+                data = {"title": s.setlist_title or "SETLIST", "items": s.setlist_items or [], "cross_out_index": s.cross_out_index}
+            elif t == "chart_card":
+                data = {"title": s.chart_title or "SINGLES CHART", "highlight": {"rank": s.chart_rank, "title": s.chart_song, "artist": s.chart_artist}, "accent": "circle"}
+            elif t == "tally_counter":
+                data = {"style": s.tally_style or "tally", "label": s.tally_label or "", "count": s.tally_count or 0}
+                if s.tally_tag:
+                    data["tag"] = s.tally_tag
+                if s.tally_suffix:
+                    data["suffix"] = s.tally_suffix
+            else:  # polaroid_outro
+                data = {"caption": s.polaroid_caption, "cta": s.polaroid_cta or "FOLLOW FOR MORE", "photo_scene_id": first_3d_id}
+            base.update(template=t, data=data)
+        scenes.append(base)
+    return {
+        "topic": topic,
+        "model": model,
+        "word_count": sum(words_in(s["narration"]) for s in scenes),
+        "scenes": scenes,
+        "new_props": [p.model_dump() for p in sb.new_props],
+    }
+
+
+# ---------------------------------------------------------------- grounded fact-check
+FACT_SYSTEM = """You are a strict music-history fact-checker. Use Google Search for every claim.
+For each claim decide:
+  "supported"     - reliable sources confirm the specific details,
+  "contradicted"  - reliable sources say otherwise,
+  "unverifiable"  - you could not find a reliable source for the specific detail.
+Judge the concrete details: numbers, chart names and positions, dates, places, names, who did what.
+Storytelling tone ("haunting", "exploded", "quietly faded") is fine if the underlying fact holds.
+Return ONLY a JSON array, no prose:
+[{"id": "c1", "verdict": "supported|contradicted|unverifiable", "note": "short reason", "correction": "accurate fact if known, else null"}]"""
+
+_SENT = re.compile(r"(?<=[.!?])\s+")
+
+
+def build_claims(sb: StoryboardOut) -> list[dict]:
+    """Every checkable statement, tagged with its scene and kind."""
+    claims: list[dict] = []
+
+    def add(scene: int, kind: str, text: str) -> None:
+        claims.append({"id": f"c{len(claims) + 1}", "scene": scene, "kind": kind, "text": text})
+
+    for i, s in enumerate(sb.scenes, 1):
+        for sentence in _SENT.split(s.narration.strip()):
+            if sentence and not sentence.endswith("?"):  # the closing comment-bait question isn't a claim
+                add(i, "narration", sentence)
+        if s.location_tag:
+            add(i, "tag", f'The events narrated here ("{s.narration}") took place at: {s.location_tag}')
+        t = s.template
+        if t == "chart_card" and s.chart_rank:
+            add(i, "insert", f'"{s.chart_song}" by {s.chart_artist or "the artist"} was at #{s.chart_rank} on the chart "{s.chart_title}".')
+        elif t == "tally_counter" and s.tally_count is not None:
+            label = (s.tally_label or "").replace("*", "")
+            if s.tally_style == "rolling":
+                add(i, "insert", f"{s.tally_count:,} {s.tally_suffix or ''} ({label}).".strip())
+            else:
+                add(i, "insert", f'Count of "{label}": {s.tally_count}' + (f" (at {s.tally_tag})" if s.tally_tag else "") + ".")
+        elif t == "taped_setlist" and s.setlist_items:
+            add(i, "insert", f'"{s.setlist_title}" listed these songs: {", ".join(s.setlist_items)}.')
+    return claims
+
+
+def _parse_verdicts(text: str) -> list[dict]:
+    a, b = text.find("["), text.rfind("]")
+    if a < 0 or b <= a:
+        raise ValueError("fact-check returned no JSON array")
+    return json.loads(text[a : b + 1])
+
+
+def fact_check(sb: StoryboardOut, topic: str, log=print) -> dict:
+    claims = build_claims(sb)
+    if not claims:
+        return {"checked": 0, "issues": [], "sources": []}
+    raw: list = []
+    prompt = f"Topic: {topic}\n\nClaims to check:\n" + "\n".join(f'{c["id"]}: {c["text"]}' for c in claims)
+    cfg = types.GenerateContentConfig(
+        system_instruction=FACT_SYSTEM,
+        tools=[types.Tool(google_search=types.GoogleSearch())],
+        temperature=0.1,
+    )
+    text, model = call_gemini(prompt, log, config=cfg, raw=raw)
+    verdicts = {v.get("id"): v for v in _parse_verdicts(text)}
+    issues = []
+    for c in claims:
+        v = verdicts.get(c["id"], {"verdict": "unverifiable", "note": "not returned by checker"})
+        if v.get("verdict") != "supported":
+            issues.append({**c, "verdict": v.get("verdict"), "note": v.get("note"), "correction": v.get("correction")})
+    sources: list[str] = []
+    try:
+        for ch in raw[-1].candidates[0].grounding_metadata.grounding_chunks or []:
+            if ch.web and ch.web.uri and ch.web.uri not in sources:
+                sources.append(ch.web.uri)
+    except (AttributeError, IndexError, TypeError):
+        pass
+    log(f"  fact-check ({model}): {len(claims)} claims, {len(issues)} not supported, {len(sources)} sources")
+    return {"checked": len(claims), "issues": issues, "sources": sources[:20], "model": model}
+
+
+def fact_problems(issues: list[dict]) -> list[str]:
+    out = []
+    for x in issues:
+        fix = f"Accurate fact: {x['correction']}" if x.get("correction") else "Remove this detail or rephrase without it; do not guess."
+        out.append(f"FACT CHECK - scene {x['scene']} ({x['kind']}): \"{x['text']}\" is {x['verdict']} ({x.get('note')}). {fix}")
+    return out
+
+
+# ---------------------------------------------------------------- orchestration
+def _generate_valid(topic: str, log, extra_problems: list[str] | None = None, previous: str | None = None) -> tuple[StoryboardOut, str, str]:
+    text, model = call_gemini(build_prompt(topic, extra_problems, previous), log)
+    sb = StoryboardOut.model_validate_json(text)
+    problems = validate(sb)
+    if problems:
+        log(f"  storyboard needs repair ({len(problems)} issues): {problems[:3]}")
+        text, model = call_gemini(build_prompt(topic, problems + (extra_problems or []), text), log)
+        sb = StoryboardOut.model_validate_json(text)
+        problems = validate(sb)
+        if problems:
+            # Hard failures only; soft drift (e.g. 152 words) is tolerated by the downstream stages.
+            hard = [p for p in problems if "polaroid" in p or "no characters" in p or "no template" in p]
+            if hard:
+                raise RuntimeError("Storyboard still invalid after repair:\n- " + "\n- ".join(problems))
+            log(f"  accepted with minor issues: {problems}")
+    return sb, text, model
+
+
+def generate_storyboard(topic: str, out_path: Path = BUILD / "storyboard.json", log=print) -> Path:
+    BUILD.mkdir(parents=True, exist_ok=True)
+    sb, text, model = _generate_valid(topic, log)
+
+    fc: dict = {"enabled": os.environ.get("FACT_CHECK", "1") != "0", "status": "skipped"}
+    if fc["enabled"]:
+        try:
+            report = fact_check(sb, topic, log)
+            rounds = 1
+            if report["issues"]:
+                log("  rewriting with fact-check feedback:\n    " + "\n    ".join(fact_problems(report["issues"])[:6]))
+                try:
+                    sb2, text2, model2 = _generate_valid(topic, log, fact_problems(report["issues"]), text)
+                    report2 = fact_check(sb2, topic, log)
+                    sb, text, model, report, rounds = sb2, text2, model2, report2, 2
+                except (AllKeysExhausted, ValueError) as e:
+                    # quota ran out mid-repair: keep the checked first draft and its known issues
+                    log(f"  repair round unavailable ({type(e).__name__}); keeping first draft + its issues")
+            # Last resort: drop unverified location tags; anything else left is flagged for a human.
+            for x in report["issues"]:
+                if x["kind"] == "tag":
+                    sb.scenes[x["scene"] - 1].location_tag = None
+            remaining = [x for x in report["issues"] if x["kind"] != "tag"]
+            fc.update(status="done", rounds=rounds, checked=report["checked"], issues=remaining, sources=report["sources"])
+        except (AllKeysExhausted, ValueError) as e:
+            # Never block the pipeline on the checker (free-tier quota, unparseable output),
+            # but never let an unchecked script look checked: flag it for a human.
+            log(f"  fact-check unavailable ({type(e).__name__}: {str(e)[:120]}); flagging for review")
+            fc.update(status="unavailable", error=str(e)[:300], issues=[], checked=0)
+
+    storyboard = to_storyboard(sb, topic, model)
+    storyboard["fact_check"] = fc
+    storyboard["needs_review"] = bool(fc.get("issues")) or fc.get("status") == "unavailable"
+    out_path.write_text(json.dumps(storyboard, indent=2, ensure_ascii=False) + "\n", "utf-8")
+    flag = "  NEEDS REVIEW" if storyboard["needs_review"] else ""
+    log(f"  {model}: {len(storyboard['scenes'])} scenes, {storyboard['word_count']} words -> {out_path}{flag}")
+    return out_path
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Stage 1: Gemini storyboard")
+    ap.add_argument("topic")
+    args = ap.parse_args()
+    generate_storyboard(args.topic)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,2 @@
+# Peg-doll head. Pivot = sphere centre. Face decal is applied by the renderer on +Z (Sculta -Y).
+head = sphere(0.4) | mat("skin", color=(0.86, 0.71, 0.56), roughness=0.9) | smooth()

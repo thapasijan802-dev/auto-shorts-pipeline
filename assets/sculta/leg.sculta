@@ -1,0 +1,3 @@
+# Peg-doll leg (used for both sides). Pivot = hip joint; the leg runs down -Z to the floor at z=-0.82.
+leg = revolve([(0,0), (0.12,0), (0.13,-0.05), (0.12,-0.7), (0,-0.72)], segs=20) | mat("pants", color=(0.11, 0.11, 0.14), roughness=0.95) | smooth()
+shoe = sphere(0.14) | scale(0.9, 1.35, 0.55) | move(0, -0.05, -0.75) | mat("shoes", color=(0.08, 0.07, 0.07), roughness=0.8) | smooth()

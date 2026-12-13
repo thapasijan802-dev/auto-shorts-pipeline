@@ -1,0 +1,31 @@
+{
+  "name": "auto-shorts-renderer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "render:test": "remotion render src/index.ts Short ../build/test_5s.mp4 --gl=angle",
+    "render:ci": "remotion render src/index.ts Short ../build/raw_video.mp4 --gl=swangle --props=../build/final_manifest.json"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@types/three": "0.187.0",
+    "sculta-3d": "0.4.6",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@react-three/fiber": "9.8.2",
+    "@remotion/cli": "4.0.549",
+    "@remotion/google-fonts": "4.0.549",
+    "@remotion/three": "4.0.549",
+    "@remotion/zod-types": "4.0.549",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.549",
+    "three": "0.187.0",
+    "zod": "4.6.7"
+  }
+}

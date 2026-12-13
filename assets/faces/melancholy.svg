@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- glossy, downcast eyes; inner brows raised; small down-turned mouth -->
+  <g fill="#1b1512">
+    <ellipse cx="190" cy="262" rx="24" ry="30"/>
+    <ellipse cx="322" cy="262" rx="24" ry="30"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="198" cy="254" r="9"/><circle cx="330" cy="254" r="9"/>
+    <circle cx="184" cy="276" r="4"/><circle cx="316" cy="276" r="4"/>
+  </g>
+  <!-- heavy upper lids -->
+  <g fill="#c79c76">
+    <path d="M160 236 Q190 226 220 242 L220 226 L160 226 Z"/>
+    <path d="M292 242 Q322 226 352 236 L352 226 L292 226 Z"/>
+  </g>
+  <g stroke="#1b1512" stroke-width="12" stroke-linecap="round" fill="none">
+    <path d="M158 206 Q186 204 218 184"/>
+    <path d="M294 184 Q326 204 354 206"/>
+    <path d="M232 352 Q256 336 280 352"/>
+  </g>
+</svg>

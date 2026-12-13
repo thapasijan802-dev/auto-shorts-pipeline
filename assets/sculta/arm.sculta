@@ -1,0 +1,3 @@
+# Peg-doll arm (used for both sides). Pivot = shoulder joint; the arm hangs down -Z.
+sleeve = revolve([(0,0.08), (0.06,0.075), (0.09,0.03), (0.09,-0.5), (0.078,-0.55), (0,-0.56)], segs=20) | mat("shirt", color=(0.17, 0.17, 0.17), roughness=0.95) | smooth()
+hand = sphere(0.1) | move(0, 0, -0.64) | mat("skin", color=(0.86, 0.71, 0.56), roughness=0.9) | smooth()

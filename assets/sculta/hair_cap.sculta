@@ -1,0 +1,3 @@
+# Short hair cap. Pivot = head centre (same as head.glb).
+# The cut plane sits above the equator and is tilted back, so the forehead and brows stay visible.
+hair = sphere(0.43) | intersect(box(1, 1, 0.5) | move(0, 0, 0.37)) | rot(-26, 0, 0) | mat("hair", color=(0.14, 0.1, 0.08), roughness=1) | smooth()

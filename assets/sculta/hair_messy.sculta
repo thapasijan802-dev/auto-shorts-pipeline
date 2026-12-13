@@ -1,0 +1,9 @@
+# Messy hair: cap + flattened lumps on the crown and fringe. Pivot = head centre.
+# Each lump is its own part (no booleans), so strict mode never trips on coplanar unions.
+hair = sphere(0.435) | intersect(box(1, 1, 0.5) | move(0, 0, 0.36)) | rot(-26, 0, 0) | mat("hair", color=(0.14, 0.1, 0.08), roughness=1) | smooth()
+lump_a = sphere(0.17) | scale(1.2, 0.9, 0.55) | rot(-30, 0, 15) | move(-0.14, -0.2, 0.34) | mat("hair", color=(0.14, 0.1, 0.08), roughness=1) | smooth()
+lump_b = sphere(0.16) | scale(1.2, 0.9, 0.55) | rot(-30, 0, -20) | move(0.15, -0.18, 0.35) | mat("hair", color=(0.14, 0.1, 0.08), roughness=1) | smooth()
+lump_c = sphere(0.18) | scale(1, 1.1, 0.6) | move(0.02, 0.02, 0.42) | mat("hair", color=(0.14, 0.1, 0.08), roughness=1) | smooth()
+lump_d = sphere(0.17) | scale(0.6, 1.1, 1) | rot(0, 25, 0) | move(0.33, 0.08, 0.2) | mat("hair", color=(0.14, 0.1, 0.08), roughness=1) | smooth()
+lump_e = sphere(0.17) | scale(0.6, 1.1, 1) | rot(0, -25, 0) | move(-0.33, 0.08, 0.2) | mat("hair", color=(0.14, 0.1, 0.08), roughness=1) | smooth()
+lump_f = sphere(0.2) | scale(1.2, 0.7, 0.9) | move(0, 0.26, 0.2) | mat("hair", color=(0.14, 0.1, 0.08), roughness=1) | smooth()
