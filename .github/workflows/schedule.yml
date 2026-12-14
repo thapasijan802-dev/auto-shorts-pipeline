@@ -39,7 +39,9 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.DISPATCH_TOKEN || github.token }}
       GITHUB_REPO: ${{ github.repository }}
       GITHUB_BRANCH: ${{ github.event.repository.default_branch }}
-      STATE_DIR: ${{ runner.temp }}/state # always restored from the pipeline-state branch
+      # fresh checkout every run, so the queue is always restored from the pipeline-state branch
+      # (runner.temp isn't available in job-level env, only github.* is)
+      STATE_DIR: ${{ github.workspace }}/state
       STAGES_TIMEOUT_S: "420"
       TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
