@@ -72,6 +72,9 @@ class SceneOut(BaseModel):
     template: Optional[Template] = None
     setlist_title: Optional[str] = None
     setlist_items: Optional[list[str]] = None
+    setlist_kind: Optional[Literal["songs", "note"]] = Field(
+        None, description='"songs" = every item is a song title; "note" = contract, agreement, memo, checklist or any other list'
+    )
     cross_out_index: Optional[int] = None
     chart_title: Optional[str] = None
     chart_rank: Optional[int] = None
@@ -121,7 +124,12 @@ VISUALS (one scene per narration chunk):
 - 3d_scene: minimalist peg-doll characters (1-3). Use `nameplate` for a real person the first time they appear.
   Use location_tag for a place/date when the story moves somewhere. Props: acoustic_guitar, mic_stand, or null.
 - 2d_insert templates (fill ONLY that template's fields):
-  * taped_setlist: setlist_title, setlist_items (3-5 CAPS), cross_out_index
+  * taped_setlist: a taped paper list: setlist_title, setlist_items (3-5 CAPS), cross_out_index, setlist_kind:
+      "songs" = a real, documented setlist or track list; every item is a song title. Never invent one
+      (no "proposed songs", no made-up playlists). If you can't name a documented list, use a "note".
+      "note" = a contract, agreement, memo or checklist. Its items only restate facts spoken in the narration.
+      Never give a note a song-list title (SETLIST, SONGS, TRACKLIST, PLAYLIST), and never put song titles in
+      a contract or agreement.
   * chart_card: chart_title (e.g. "SINGLES CHART 1992"), chart_rank, chart_song, chart_artist
   * tally_counter: tally_style "tally" (tally_count <= 30, tally_label, optional tally_tag place) or
     "rolling" (big number like 1000000000, tally_suffix e.g. "views on YouTube", tally_label may be "")
@@ -307,7 +315,9 @@ def to_storyboard(sb: StoryboardOut, topic: str, model: str) -> dict:
         else:
             t = s.template
             if t == "taped_setlist":
-                data = {"title": s.setlist_title or "SETLIST", "items": s.setlist_items or [], "cross_out_index": s.cross_out_index}
+                title = s.setlist_title or ("NOTES" if s.setlist_kind == "note" else "SETLIST")
+                data = {"title": title, "items": s.setlist_items or [], "cross_out_index": s.cross_out_index,
+                        "kind": list_kind(title, s.setlist_kind)}
             elif t == "chart_card":
                 data = {"title": s.chart_title or "SINGLES CHART", "highlight": {"rank": s.chart_rank, "title": s.chart_song, "artist": s.chart_artist}, "accent": "circle"}
             elif t == "tally_counter":
@@ -343,6 +353,30 @@ Return ONLY a JSON array, no prose:
 _SENT = re.compile(r"(?<=[.!?])\s+")
 
 
+_DOC_TITLE = re.compile(
+    r"\b(CONTRACTS?|AGREEMENTS?|DEALS?|TERMS|CLAUSES?|RIGHTS|ROYALT(?:Y|IES)|LICEN[CS]E|MEMOS?|NOTES?|LETTERS?|"
+    r"TELEGRAMS?|INVOICES?|RECEIPTS?|CHECKLIST|TO[- ]DO|DEMANDS?|RULES?|REASONS?)\b", re.I)
+_SONG_TITLE = re.compile(r"\b(SONGS?|SET ?LISTS?|TRACK ?LISTS?|TRACKS?|PLAYLISTS?|SINGLES|B-SIDES?|SIDE (?:A|B|ONE|TWO))\b", re.I)
+
+
+def list_kind(title: str | None, declared: str | None = None) -> str:
+    """'note' (document prop) or 'songs' for a taped_setlist. The visible title outranks the LLM's own
+    label, so a contract is never read as a setlist and a setlist can't skip checking by calling itself
+    a note. Anything unclear counts as songs, i.e. it gets checked."""
+    if _DOC_TITLE.search(title or ""):
+        return "note"
+    if _SONG_TITLE.search(title or ""):
+        return "songs"
+    return declared if declared in ("songs", "note") else "songs"
+
+
+def song_list_claim(title: str | None, items: list[str], declared: str | None = None) -> str | None:
+    """Claim text for a real song list; None for document notes, whose facts are checked via the narration."""
+    if not items or list_kind(title, declared) == "note":
+        return None
+    return f'An on-screen song list titled "{title or "SETLIST"}" includes: {", ".join(items)}. (A partial list is fine.)'
+
+
 def build_claims(sb: StoryboardOut) -> list[dict]:
     """Every checkable statement, tagged with its scene and kind."""
     claims: list[dict] = []
@@ -365,8 +399,10 @@ def build_claims(sb: StoryboardOut) -> list[dict]:
                 add(i, "insert", f"{s.tally_count:,} {s.tally_suffix or ''} ({label}).".strip())
             else:
                 add(i, "insert", f'Count of "{label}": {s.tally_count}' + (f" (at {s.tally_tag})" if s.tally_tag else "") + ".")
-        elif t == "taped_setlist" and s.setlist_items:
-            add(i, "insert", f'"{s.setlist_title}" listed these songs: {", ".join(s.setlist_items)}.')
+        elif t == "taped_setlist":
+            claim = song_list_claim(s.setlist_title, s.setlist_items or [], s.setlist_kind)
+            if claim:
+                add(i, "insert", claim)
     return claims
 
 
@@ -393,8 +429,10 @@ def claims_from_storyboard(storyboard: dict) -> list[dict]:
                 add(i, "insert", f"{d['count']:,} {d.get('suffix') or ''} ({label}).".strip())
             else:
                 add(i, "insert", f'Count of "{label}": {d["count"]}' + (f" (at {d['tag']})" if d.get("tag") else "") + ".")
-        elif t == "taped_setlist" and d.get("items"):
-            add(i, "insert", f'"{d.get("title")}" listed these songs: {", ".join(d["items"])}.')
+        elif t == "taped_setlist":
+            claim = song_list_claim(d.get("title"), d.get("items") or [], d.get("kind"))
+            if claim:
+                add(i, "insert", claim)
     return claims
 
 
