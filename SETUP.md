@@ -1,58 +1,62 @@
-# Deploying the pipeline ($0/month)
+# Running the pipeline ($0/month, 100% on GitHub Actions)
 
 ```
- Telegram /short <topic>  or  cron
+ cron 02:17 / 10:17 / 18:17 UTC  (or Actions → schedule → Run workflow)
           │
-  ┌───────▼──────────── Pella (1 GB, always on) ─────────────┐
-  │ telegram_bot.py → main.py --mode control --dispatch       │
-  │   1 script + grounded fact-check (Gemini)                 │
-  │   2 voiceover + word timestamps (Edge-TTS)                │
-  │   4 final_manifest.json                                   │
-  │   dispatch_ci.py: pre-release job-<id> (+4 files) → repository_dispatch
-  └───────────────────────────────┬──────────────────────────┘
-                                  │
-  ┌───────────────────────────────▼─ GitHub Actions (private repo) ─┐
-  │ render.yml: cache restore → download job → main.py --mode worker│
-  │   3 Sculta .glb (cache-first) · 5 Remotion (swangle) · 6 master │
-  │ → sendVideo to Telegram → delete job release                    │
+  ┌───────▼──────────── schedule.yml (≤10 min) ─────────────────────┐
+  │ restore topic queue ← pipeline-state branch                     │
+  │ refill queue if < 3 (Gemini suggestions, de-duplicated)         │
+  │ next unique topic → Stage 1 script + fact-check (Wikipedia)     │
+  │                   → Stage 2 Edge-TTS → Stage 4 manifest         │
+  │ save queue → pipeline-state ([skip ci]) · dispatch render-short │
+  │ on failure: Telegram alert                                      │
+  └───────────────────────────────┬─────────────────────────────────┘
+                                  │ repository_dispatch (job-<id> pre-release)
+  ┌───────────────────────────────▼─ render.yml (≤15 min) ──────────┐
+  │ Sculta .glb · Remotion (CPU WebGL) · FFmpeg master (-14 LUFS)   │
+  │ → MP4 + fact-check caption to Telegram · delete job release     │
+  │ on failure: Telegram alert (job kept for a manual re-run)       │
   └─────────────────────────────────────────────────────────────────┘
 ```
 
-## 1. GitHub (render worker)
-1. Create a **private** repo and push this folder (`.env`, `build/` and `node_modules/` are git-ignored).
-   Commit `renderer/package-lock.json`, `assets/glb/*.glb`, `assets/glb/.sculta-hashes.json`, `assets/bgm`, `assets/sfx`.
-2. Repo **Settings → Secrets and variables → Actions → New secret**:
-   - `TELEGRAM_BOT_TOKEN`: from @BotFather
-   - `TELEGRAM_CHAT_ID`: your chat id (message the bot, then open `https://api.telegram.org/bot<token>/getUpdates`)
-3. Create a **fine-grained personal access token** limited to that one repo with
-   **Contents: Read and write** (enough for releases + `repository_dispatch`). Pella uses it.
+Nothing runs on your laptop. It can be off.
 
-## 2. Pella (control plane)
-```bash
-pip install -r orchestrator/requirements-control.txt
-```
-`.env` on Pella:
-```
-GEMINI_API_KEYS=key1,key2
-GEMINI_MODEL=gemini-3.5-flash         # 2.5-flash is closed to new users; fallbacks are automatic
-GITHUB_TOKEN=<fine-grained PAT>
-GITHUB_REPO=<you>/<repo>
-TELEGRAM_BOT_TOKEN=...
-TELEGRAM_CHAT_ID=...
-```
-Run the bot (keep it alive with Pella's process manager):
-```bash
-python orchestrator/telegram_bot.py
-```
-Or, without the bot, use cron (3 a day from a topics file):
-```
-0 9,14,19 * * *  cd /app && python orchestrator/main.py "$(head -n1 topics.txt)" --mode control --dispatch && sed -i 1d topics.txt
-```
+## Repository secrets
+`thapasijan802-dev/auto-shorts-pipeline` → Settings → Secrets and variables → Actions:
 
-## 3. Re-render a job by hand
-Actions → render-short → **Run workflow** → `tag` = `job-…` (failed jobs keep their release for this).
+| Secret | Value |
+|---|---|
+| `GEMINI_API_KEYS` | `key1,key2` (rotated automatically on quota errors) |
+| `GEMINI_MODEL` | `gemini-3.5-flash` (`gemini-2.5-flash` is closed to new users; fallbacks are automatic) |
+| `TELEGRAM_BOT_TOKEN` | from @BotFather |
+| `TELEGRAM_CHAT_ID` | your chat with @animationpipebot |
+| `DISPATCH_TOKEN` | **optional.** Fine-grained PAT, *only this repo*, **Contents: Read and write**. Not needed today: the built-in `GITHUB_TOKEN` is allowed to trigger `repository_dispatch`. Add it only if renders ever stop starting after a scheduled run. |
 
-## Review policy
-Every script goes through a Google-Search-grounded fact-check. If a claim can't be verified after one
-rewrite, or the checker is unavailable (quota), the Telegram caption says **NEEDS REVIEW** and lists what
-failed. Videos are delivered to you, never auto-posted.
+## Schedule and budget
+- `schedule.yml` cron `17 2,10,18 * * *` UTC = **08:02, 16:02 and 00:02 Nepal time**. Edit the cron line to move it (GitHub may delay scheduled runs by a few minutes at busy times).
+- Measured cost per video: control run ~3-5 billed min + render ~5-7 billed min, about **10-12 min a video**.
+  3 videos a day is about 900-1,100 of the 2,000 free minutes a month.
+- `timeout-minutes`: schedule 10 (plus an internal 7-min stage timeout), render 15, so a stalled API call can't burn minutes.
+
+## Everyday use
+- **Make a video now:** Actions → **schedule** → *Run workflow*. Leave `topic` empty for the next queued topic, or type one.
+- **See the queue / history:** the `pipeline-state` branch → `state/topics.json`.
+  Statuses: `queued`, `running`, `dispatched`, `failed`, `skipped`. Topics with a Gemini quota error stay queued.
+- **Re-render a failed job:** Actions → **render-short** → *Run workflow* → `tag` = `job-…`.
+
+## How repeats are prevented
+Every topic ever queued or made stays in `state/topics.json`. A new topic (yours or Gemini's) is rejected when
+it has the same subject, names a subject already covered, shares most of its key words, or is worded almost
+identically. Gemini's suggestions also receive the full history as an exclusion list.
+
+## Fact-check policy
+Each script's claims are checked: Google Search grounding first (these free keys have no quota for it), then
+the relevant Wikipedia articles. Unsupported claims get one rewrite. Anything still unverified, or a check
+that couldn't run, makes the Telegram caption say **NEEDS REVIEW**. Videos are delivered to you, never auto-posted.
+
+## Optional: a VPS instead of the schedule workflow
+`python orchestrator/main.py --mode control --serve` runs the same queue as a persistent process with an
+in-process scheduler (`SCHEDULE_TIMES`, `SCHEDULE_TZ`) and Telegram commands (/status /queue /add /short /now
+/skip /history /pause /resume). It needs `GITHUB_TOKEN` (fine-grained PAT, Contents: Read and write) and
+`GITHUB_REPO` as environment variables plus the secrets above. Disable `schedule.yml` if you use it, so the two
+don't both run. Install with `pip install -r orchestrator/requirements-control.txt`.

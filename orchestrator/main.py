@@ -162,7 +162,12 @@ def main() -> int:
     ap.add_argument("--mode", choices=list(MODES), default="local")
     ap.add_argument("--from-stage", type=int, default=1, choices=range(1, 7))
     ap.add_argument("--dispatch", action="store_true", help="control mode: upload the job and trigger GitHub Actions")
+    ap.add_argument("--serve", action="store_true", help="control mode: run the persistent scheduler + Telegram service (Pella)")
     a = ap.parse_args()
+    if a.serve:
+        if a.mode != "control":
+            ap.error("--serve requires --mode control (it must never render on the control plane)")
+        return importlib.import_module("service").run()
     stages = {n for n in MODES[a.mode] if n >= a.from_stage}
     if 1 in stages and not a.topic:
         ap.error("topic is required when stage 1 runs")
@@ -191,7 +196,7 @@ def main() -> int:
     if a.dispatch:
         if a.mode != "control":
             ap.error("--dispatch only makes sense in control mode")
-        job = importlib.import_module("dispatch_ci").dispatch_job(BUILD, log=log)
+        job = importlib.import_module("dispatch_ci").dispatch_job(BUILD, log=log, dry_run=os.environ.get("DISPATCH_DRY_RUN") == "1")
         report["dispatch"] = job
 
     report["total_seconds"] = round(time.perf_counter() - t_all, 1)

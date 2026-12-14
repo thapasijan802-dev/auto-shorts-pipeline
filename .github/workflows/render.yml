@@ -25,7 +25,8 @@ concurrency:
 jobs:
   render:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # Measured: 4-7 min per ~59 s video (142-236 ms/frame). 15 min stops a stalled render early.
+    timeout-minutes: 15
     env:
       TAG: ${{ github.event.client_payload.tag || inputs.tag }}
       REMOTION_GL: swangle # SwiftShader via ANGLE: CPU WebGL, no GPU on hosted runners

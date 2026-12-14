@@ -1,0 +1,85 @@
+# Hands-free control plane: 3 videos a day, entirely on GitHub Actions.
+#   restore topic queue (pipeline-state branch) -> refill if low -> next unique topic
+#   -> Stages 1 (Gemini script + Wikipedia fact-check) -> 2 (Edge-TTS) -> 4 (manifest)
+#   -> save queue to pipeline-state -> dispatch render-short (render.yml renders + sends to Telegram)
+#
+# Secrets: GEMINI_API_KEYS, GEMINI_MODEL, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+# Optional: DISPATCH_TOKEN (fine-grained PAT, this repo only, Contents: Read and write). It's only needed if
+#           GitHub ever stops letting GITHUB_TOKEN trigger repository_dispatch (it currently allows it).
+name: schedule
+
+on:
+  schedule:
+    # Off-the-hour minutes avoid GitHub's top-of-the-hour queue spikes.
+    # 02:17, 10:17, 18:17 UTC = 08:02, 16:02, 00:02 Nepal time (UTC+5:45).
+    - cron: "17 2,10,18 * * *"
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Optional: make this topic now (goes to the front of the queue; duplicates are rejected)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write # job releases + pipeline-state branch + repository_dispatch
+
+concurrency:
+  group: schedule # never two control runs at once (they share the queue)
+  cancel-in-progress: false
+
+jobs:
+  control:
+    runs-on: ubuntu-24.04
+    # Measured: a run with a fact-check rewrite takes ~4.5-5.5 min. The stages also have their own
+    # 7-min timeout (STAGES_TIMEOUT_S) so a stalled API call fails cleanly and alerts before this hard stop.
+    timeout-minutes: 10
+    env:
+      GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+      GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
+      GITHUB_TOKEN: ${{ secrets.DISPATCH_TOKEN || github.token }}
+      GITHUB_REPO: ${{ github.repository }}
+      GITHUB_BRANCH: ${{ github.event.repository.default_branch }}
+      STATE_DIR: ${{ runner.temp }}/state # always restored from the pipeline-state branch
+      STAGES_TIMEOUT_S: "420"
+      TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: orchestrator/requirements-control.txt
+
+      - name: Install control-plane dependencies
+        run: pip install -q -r orchestrator/requirements-control.txt
+
+      - name: Pick topic, run Stages 1 -> 2 -> 4, dispatch render
+        env:
+          MANUAL_TOPIC: ${{ inputs.topic }}
+        run: python orchestrator/cron_run.py --topic "${MANUAL_TOPIC}"
+
+      - name: Summary
+        if: always()
+        run: |
+          [ -f build/cron_result.json ] || exit 0
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r = json.load(open("build/cron_result.json", encoding="utf-8"))
+          print(f"### {r.get('status')}: {r.get('topic', '')}")
+          for k in ("tag", "seconds", "needs_review", "reason"):
+              if r.get(k) is not None:
+                  print(f"- **{k}**: {r[k]}")
+          EOF
+
+      - name: Alert Telegram on failure
+        if: (failure() || cancelled()) && env.TG_TOKEN != ''
+        run: |
+          reason="$(python -c "import json;r=json.load(open('build/cron_result.json',encoding='utf-8'));print(r.get('status',''),'-',r.get('reason',''),'|',r.get('topic',''))" 2>/dev/null || echo 'crashed or timed out before finishing')"
+          curl -sS --retry 3 \
+            --form-string "chat_id=${TG_CHAT}" \
+            --form-string "text=❌ Scheduled run failed (Stages 1-4): ${reason}
+          ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" > /dev/null
