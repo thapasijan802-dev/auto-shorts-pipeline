@@ -54,6 +54,13 @@ state_lock = threading.RLock()
 _last_job: dict = {}
 
 
+def _is_quota_failure(out: str) -> bool:
+    """True only if the job's FINAL error is Gemini quota exhaustion (earlier, handled 429s don't count)."""
+    lines = [ln for ln in out.strip().splitlines() if ln.strip()]
+    tail = next((ln for ln in reversed(lines) if "Error" in ln or "Exception" in ln or "Exhausted" in ln), "")
+    return "AllKeysExhausted" in tail or "RESOURCE_EXHAUSTED" in tail
+
+
 def log(msg: str) -> None:
     line = f"{datetime.now(TZ):%Y-%m-%d %H:%M:%S} {msg}"
     enc = getattr(sys.stdout, "encoding", None) or "utf-8"
@@ -141,7 +148,7 @@ def run_next(reason: str) -> None:
                     msg.append("The video arrives here when the cloud render finishes (~5-8 min).")
                 say("\n".join(msg))
             else:
-                quota = "AllKeysExhausted" in out or "RESOURCE_EXHAUSTED" in out
+                quota = _is_quota_failure(out)
                 attempts = next(t for t in state["topics"] if t["id"] == item["id"])["attempts"]
                 retry = quota or attempts < MAX_ATTEMPTS
                 tq.update(state, item["id"], status="queued" if retry else "failed", error=out[-600:])

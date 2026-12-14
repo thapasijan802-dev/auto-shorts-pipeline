@@ -421,7 +421,7 @@ def _wiki_get(params: dict) -> dict:
 
     import urllib.error
 
-    url = WIKI_API + "?" + urllib.parse.urlencode({**params, "format": "json", "formatversion": 2, "maxlag": 5})
+    url = WIKI_API + "?" + urllib.parse.urlencode({**params, "format": "json", "formatversion": 2})
     for attempt in range(4):
         req = urllib.request.Request(url, headers={"User-Agent": WIKI_UA})
         try:
@@ -437,27 +437,31 @@ def _wiki_get(params: dict) -> dict:
 
 
 def wiki_context(queries: list[str], max_pages: int = 5, per_page: int = 40000) -> tuple[str, list[str]]:
+    """Fetch plain-text Wikipedia articles: the top search hit for each query, in order."""
     titles: list[str] = []
     for q in queries:
         try:
-            hits = _wiki_get({"action": "query", "list": "search", "srsearch": q, "srlimit": 1})  # top hit per query: specific queries come first["query"]["search"]
+            r = _wiki_get({"action": "query", "list": "search", "srsearch": q, "srlimit": 1})
         except Exception:  # noqa: BLE001 - a failed search just means less context
             continue
-        for h in hits:
-            if h["title"] not in titles:
-                titles.append(h["title"])
+        hits = (r.get("query") or {}).get("search") if isinstance(r, dict) else None
+        for h in hits if isinstance(hits, list) else []:  # tolerate unexpected response shapes
+            title = h.get("title") if isinstance(h, dict) else None
+            if title and title not in titles:
+                titles.append(title)
         if len(titles) >= max_pages:
             break
     parts, urls = [], []
-    for t in titles[:max_pages]:
+    for title in titles[:max_pages]:
         try:
-            pages = _wiki_get({"action": "query", "prop": "extracts", "explaintext": 1, "redirects": 1, "titles": t})["query"]["pages"]
+            r = _wiki_get({"action": "query", "prop": "extracts", "explaintext": 1, "redirects": 1, "titles": title})
         except Exception:  # noqa: BLE001
             continue
-        for p in pages:
-            if p.get("extract"):
-                parts.append(f"=== Wikipedia: {p['title']} ===\n{p['extract'][:per_page]}")
-                urls.append("https://en.wikipedia.org/wiki/" + p["title"].replace(" ", "_"))
+        pages = (r.get("query") or {}).get("pages") if isinstance(r, dict) else None
+        for pg in pages if isinstance(pages, list) else []:
+            if isinstance(pg, dict) and pg.get("extract"):
+                parts.append(f"=== Wikipedia: {pg['title']} ===\n{pg['extract'][:per_page]}")
+                urls.append("https://en.wikipedia.org/wiki/" + pg["title"].replace(" ", "_"))
     return "\n\n".join(parts), urls
 
 
@@ -600,8 +604,8 @@ def generate_storyboard(topic: str, out_path: Path = BUILD / "storyboard.json", 
                     sb.scenes[x["scene"] - 1].location_tag = None
             remaining = [x for x in report["issues"] if x["kind"] != "tag"]
             fc.update(status="done", rounds=rounds, method=report.get("method"), checked=report["checked"], issues=remaining, sources=report["sources"])
-        except (AllKeysExhausted, ValueError) as e:
-            # Never block the pipeline on the checker (free-tier quota, unparseable output),
+        except Exception as e:  # noqa: BLE001
+            # Never block the pipeline on the checker (quota, Wikipedia outage, odd responses, bugs),
             # but never let an unchecked script look checked: flag it for a human.
             log(f"  fact-check unavailable ({type(e).__name__}: {str(e)[:120]}); flagging for review")
             fc.update(status="unavailable", error=str(e)[:300], issues=[], checked=0)
