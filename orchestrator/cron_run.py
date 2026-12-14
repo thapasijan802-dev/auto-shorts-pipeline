@@ -82,6 +82,7 @@ def main() -> int:
         p = subprocess.run(
             [sys.executable, str(HERE / "main.py"), item["topic"], "--mode", "control", "--dispatch"],
             cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STAGES_TIMEOUT_S,
+            env={**os.environ, "TOPIC_SUBJECT": item.get("subject", "")},
         )
         out, code = p.stdout + p.stderr, p.returncode
     except subprocess.TimeoutExpired as e:

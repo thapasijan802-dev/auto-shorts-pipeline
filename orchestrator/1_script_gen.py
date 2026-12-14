@@ -419,17 +419,28 @@ def _wiki_get(params: dict) -> dict:
     import urllib.parse
     import urllib.request
 
-    url = WIKI_API + "?" + urllib.parse.urlencode({**params, "format": "json", "formatversion": 2})
-    req = urllib.request.Request(url, headers={"User-Agent": WIKI_UA})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read())
+    import urllib.error
+
+    url = WIKI_API + "?" + urllib.parse.urlencode({**params, "format": "json", "formatversion": 2, "maxlag": 5})
+    for attempt in range(4):
+        req = urllib.request.Request(url, headers={"User-Agent": WIKI_UA})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                time.sleep(0.3)  # be polite: Wikimedia throttles bursty clients
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 503) or attempt == 3:
+                raise
+            wait = e.headers.get("Retry-After")
+            time.sleep(min(float(wait), 20) if wait and wait.replace(".", "", 1).isdigit() else 2 * 2 ** attempt)
+    raise RuntimeError("unreachable")
 
 
-def wiki_context(queries: list[str], max_pages: int = 4, per_page: int = 45000) -> tuple[str, list[str]]:
+def wiki_context(queries: list[str], max_pages: int = 5, per_page: int = 40000) -> tuple[str, list[str]]:
     titles: list[str] = []
     for q in queries:
         try:
-            hits = _wiki_get({"action": "query", "list": "search", "srsearch": q, "srlimit": 2})["query"]["search"]
+            hits = _wiki_get({"action": "query", "list": "search", "srsearch": q, "srlimit": 1})  # top hit per query: specific queries come first["query"]["search"]
         except Exception:  # noqa: BLE001 - a failed search just means less context
             continue
         for h in hits:
@@ -469,7 +480,8 @@ def check_claims(claims: list[dict], topic: str, queries: list[str] | None = Non
             pass
     except AllKeysExhausted:
         log("  Google Search grounding has no quota -> checking against Wikipedia instead")
-        context, sources = wiki_context([topic, *(queries or [])])
+        # specific queries (subject, people, songs) first: a hook-style topic is a poor search query
+        context, sources = wiki_context([*(queries or []), topic])
         if not context:
             raise
         cfg = types.GenerateContentConfig(system_instruction=WIKI_FACT_SYSTEM, response_mime_type="application/json", temperature=0.1)
@@ -485,9 +497,21 @@ def check_claims(claims: list[dict], topic: str, queries: list[str] | None = Non
     return {"checked": len(claims), "issues": issues, "sources": sources[:20], "model": model, "method": method}
 
 
+def subject_queries(subject: str | None) -> list[str]:
+    """'Guns N' Roses - Sweet Child O' Mine' -> song article first, then the artist."""
+    subject = (subject or "").strip()
+    if not subject:
+        return []
+    for sep in (" - ", " – ", ": "):
+        if sep in subject:
+            artist, work = (p.strip() for p in subject.split(sep, 1))
+            return [f"{work} {artist} song", artist]
+    return [subject]
+
+
 def _queries_from_storyboard(storyboard: dict) -> list[str]:
-    """Extra Wikipedia searches: named people and charted songs, beyond the topic itself."""
-    q: list[str] = []
+    """Wikipedia searches: the topic's subject first, then named people and charted songs."""
+    q: list[str] = subject_queries(storyboard.get("subject"))
     for s in storyboard["scenes"]:
         for c in s.get("characters") or []:
             if c.get("nameplate"):
@@ -495,14 +519,15 @@ def _queries_from_storyboard(storyboard: dict) -> list[str]:
         h = (s.get("data") or {}).get("highlight") or {}
         if h.get("title"):
             q.append(f'{h["title"]} {h.get("artist") or ""} song'.strip())
-    return list(dict.fromkeys(q))[:4]
+    return list(dict.fromkeys(q))[:5]
 
 
-def fact_check(sb: StoryboardOut, topic: str, log=print) -> dict:
+def fact_check(sb: StoryboardOut, topic: str, log=print, subject: str = "") -> dict:
     queries = list(dict.fromkeys(
-        [c.nameplate.title() for s in sb.scenes for c in (s.characters or []) if c.nameplate]
+        subject_queries(subject)
+        + [c.nameplate.title() for s in sb.scenes for c in (s.characters or []) if c.nameplate]
         + [f"{s.chart_song} {s.chart_artist or ''} song".strip() for s in sb.scenes if s.chart_song]
-    ))[:4]
+    ))[:5]
     return check_claims(build_claims(sb), topic, queries, log)
 
 
@@ -549,20 +574,22 @@ def _generate_valid(topic: str, log, extra_problems: list[str] | None = None, pr
     return sb, text, model
 
 
-def generate_storyboard(topic: str, out_path: Path = BUILD / "storyboard.json", log=print) -> Path:
+def generate_storyboard(topic: str, out_path: Path = BUILD / "storyboard.json", log=print, subject: str | None = None) -> Path:
     BUILD.mkdir(parents=True, exist_ok=True)
+    # the queue knows the exact subject ("Artist - Song"); it makes the Wikipedia check far more precise
+    subject = (subject if subject is not None else os.environ.get("TOPIC_SUBJECT", "")).strip()
     sb, text, model = _generate_valid(topic, log)
 
     fc: dict = {"enabled": os.environ.get("FACT_CHECK", "1") != "0", "status": "skipped"}
     if fc["enabled"]:
         try:
-            report = fact_check(sb, topic, log)
+            report = fact_check(sb, topic, log, subject)
             rounds = 1
             if report["issues"]:
                 log("  rewriting with fact-check feedback:\n    " + "\n    ".join(fact_problems(report["issues"])[:6]))
                 try:
                     sb2, text2, model2 = _generate_valid(topic, log, fact_problems(report["issues"]), text)
-                    report2 = fact_check(sb2, topic, log)
+                    report2 = fact_check(sb2, topic, log, subject)
                     sb, text, model, report, rounds = sb2, text2, model2, report2, 2
                 except (AllKeysExhausted, ValueError) as e:
                     # quota ran out mid-repair: keep the checked first draft and its known issues
@@ -580,6 +607,7 @@ def generate_storyboard(topic: str, out_path: Path = BUILD / "storyboard.json", 
             fc.update(status="unavailable", error=str(e)[:300], issues=[], checked=0)
 
     storyboard = to_storyboard(sb, topic, model)
+    storyboard["subject"] = subject
     storyboard["fact_check"] = fc
     storyboard["needs_review"] = bool(fc.get("issues")) or fc.get("status") == "unavailable"
     out_path.write_text(json.dumps(storyboard, indent=2, ensure_ascii=False) + "\n", "utf-8")
