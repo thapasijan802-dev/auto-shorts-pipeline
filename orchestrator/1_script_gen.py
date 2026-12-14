@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Literal, Optional
@@ -36,7 +37,11 @@ load_dotenv(ROOT / ".env")
 
 # each model has its own free-tier quota pool, so a longer chain survives busy days
 DEFAULT_FALLBACK_MODELS = "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-2.5-flash-lite"
-REQUEST_TIMEOUT_MS = 120_000
+REQUEST_TIMEOUT_S = 75  # a normal call takes 10-40 s
+# Stage 1's total time. The first draft is mandatory; the fact-check and rewrite are skipped (and the
+# script flagged for review) rather than letting slow APIs push the whole job past its timeout.
+SCRIPT_BUDGET_S = int(os.environ.get("SCRIPT_BUDGET_S", "270"))
+REWRITE_MIN_S = 90  # don't start a rewrite + re-check with less time than this left
 
 # ---------------------------------------------------------------- enums (mirror renderer/src/types/manifest.ts)
 Beat = Literal["hook", "setup", "conflict", "breakout", "irony_cta"]
@@ -67,7 +72,7 @@ class SceneOut(BaseModel):
     environment: Optional[Environment] = None
     camera: Optional[CameraPreset] = None
     characters: Optional[list[Character]] = None
-    location_tag: Optional[str] = Field(None, description="CAPS place/date tag e.g. 'SEATTLE, 1991'")
+    location_tag: Optional[str] = Field(None, description="CAPS 'CITY, YEAR', only if this scene's own event happened in exactly that city and year; otherwise null")
     # 2D insert fields (flat, so structured output stays simple; filled per template)
     template: Optional[Template] = None
     setlist_title: Optional[str] = None
@@ -124,7 +129,11 @@ VISUALS (one scene per narration chunk):
 - Scene 1 is a 3d_scene. The LAST scene is a 2d_insert `polaroid_outro` whose polaroid_caption is the
   comment-bait question and polaroid_cta is like "FOLLOW FOR THE NEXT SONG".
 - 3d_scene: minimalist peg-doll characters (1-3). Use `nameplate` for a real person the first time they appear.
-  Use location_tag for a place/date when the story moves somewhere. Props: acoustic_guitar, mic_stand, or null.
+  location_tag ("CITY, YEAR") is a factual claim shown on screen. Set it only when the event in THIS scene's
+  narration happened in exactly that city and that year, and you are sure of both. Otherwise use null; most
+  scenes should have none. Never carry a tag over from another part of the story: a guitar take in a recording
+  studio is not "SAN FRANCISCO, 1993" because a San Francisco radio station broke the song later. Never tag
+  scenes about feelings, sound, legacy or meaning. Props: acoustic_guitar, mic_stand, or null.
 - 2d_insert templates (fill ONLY that template's fields):
   * taped_setlist: a taped paper list: setlist_title, setlist_items (3-5 CAPS), cross_out_index, setlist_kind:
       "songs" = a real, documented setlist or track list; every item is a song title. Never invent one
@@ -157,6 +166,43 @@ def build_prompt(topic: str, problems: list[str] | None = None, previous: str | 
 # ---------------------------------------------------------------- Gemini call with key/model fallback
 class AllKeysExhausted(RuntimeError):
     pass
+
+
+class TimeBudgetExceeded(AllKeysExhausted):
+    """Out of time rather than out of quota; optional steps treat both the same way."""
+
+
+_deadline: float | None = None
+_search_grounding_ok = True  # set False after the first refusal: these keys have no search allowance
+
+
+def _start_budget(seconds: float) -> None:
+    global _deadline
+    _deadline = time.monotonic() + seconds
+
+
+def _left() -> float:
+    return float("inf") if _deadline is None else _deadline - time.monotonic()
+
+
+def _bounded(fn, seconds: float):
+    """Run fn() but stop waiting after `seconds`, whatever the HTTP client's own timeouts and retries do."""
+    box: dict = {}
+
+    def work() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as e:  # noqa: BLE001 - re-raised in the caller
+            box["error"] = e
+
+    th = threading.Thread(target=work, daemon=True)
+    th.start()
+    th.join(seconds)
+    if th.is_alive():
+        raise TimeoutError(f"timed out after {seconds:.0f}s")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def _keys() -> list[str]:
@@ -195,20 +241,25 @@ def storyboard_config() -> types.GenerateContentConfig:
     )
 
 
-def call_gemini(prompt: str, log=print, config: types.GenerateContentConfig | None = None, raw: list | None = None) -> tuple[str, str]:
+def call_gemini(prompt: str, log=print, config: types.GenerateContentConfig | None = None, raw: list | None = None,
+                max_s: float | None = None) -> tuple[str, str]:
     """Return (text, model_used). Rotates keys on quota/5xx/timeouts, models on 404.
     Default config = structured storyboard output; the fact-checker passes a grounded config."""
     keys = _keys()
     config = config or storyboard_config()
     errors: list[str] = []
+    stop_at = time.monotonic() + min(_left(), max_s or float("inf"))
     for model in _models():
         model_missing = False
         for i, key in enumerate(keys):
             # keep a reference (an inline client is GC'd mid-request); hard timeout so a stalled
             # connection rotates to the next key instead of hanging the pipeline
-            client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_MS))
+            wait = min(REQUEST_TIMEOUT_S, stop_at - time.monotonic())
+            if wait < 12:  # Gemini rejects deadlines under 10 s
+                raise TimeBudgetExceeded("no time left for another Gemini call" + ("; last: " + errors[-1] if errors else ""))
+            client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=int(wait * 1000)))
             try:
-                resp = client.models.generate_content(model=model, contents=prompt, config=config)
+                resp = _bounded(lambda: client.models.generate_content(model=model, contents=prompt, config=config), wait + 2)
                 if not resp.text:
                     raise RuntimeError("empty response")
                 if raw is not None:
@@ -224,7 +275,7 @@ def call_gemini(prompt: str, log=print, config: types.GenerateContentConfig | No
                     break
                 timed_out = "timeout" in type(e).__name__.lower() or "timed out" in msg.lower()
                 if code in (429, 500, 502, 503, 504) or "RESOURCE_EXHAUSTED" in msg or timed_out:
-                    log(f"  key[{i}] on {model}: {code or 'quota'} -> rotating key")
+                    log(f"  key[{i}] on {model}: {'timed out' if timed_out else code or 'quota'} -> rotating key")
                     time.sleep(1.5)
                     continue
                 raise  # auth/schema errors: fail loudly, don't burn other keys
@@ -463,24 +514,28 @@ def _wiki_get(params: dict) -> dict:
     import urllib.error
 
     url = WIKI_API + "?" + urllib.parse.urlencode({**params, "format": "json", "formatversion": 2})
-    for attempt in range(4):
+    for attempt in range(3):
         req = urllib.request.Request(url, headers={"User-Agent": WIKI_UA})
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=15) as r:
                 time.sleep(0.3)  # be polite: Wikimedia throttles bursty clients
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
-            if e.code not in (429, 503) or attempt == 3:
+            if e.code not in (429, 503) or attempt == 2:
                 raise
             wait = e.headers.get("Retry-After")
-            time.sleep(min(float(wait), 20) if wait and wait.replace(".", "", 1).isdigit() else 2 * 2 ** attempt)
+            time.sleep(min(float(wait), 6) if wait and wait.replace(".", "", 1).isdigit() else 2 * 2 ** attempt)
     raise RuntimeError("unreachable")
 
 
-def wiki_context(queries: list[str], max_pages: int = 5, per_page: int = 40000) -> tuple[str, list[str]]:
+def wiki_context(queries: list[str], max_pages: int = 5, per_page: int = 40000,
+                 max_s: float = 45) -> tuple[str, list[str]]:
     """Fetch plain-text Wikipedia articles: the top search hit for each query, in order."""
+    t0 = time.monotonic()
     titles: list[str] = []
     for q in queries:
+        if titles and time.monotonic() - t0 > max_s / 2:  # keep half the time for the articles themselves
+            break
         try:
             r = _wiki_get({"action": "query", "list": "search", "srsearch": q, "srlimit": 1})
         except Exception:  # noqa: BLE001 - a failed search just means less context
@@ -494,6 +549,8 @@ def wiki_context(queries: list[str], max_pages: int = 5, per_page: int = 40000) 
             break
     parts, urls = [], []
     for title in titles[:max_pages]:
+        if time.monotonic() - t0 > max_s:
+            break
         try:
             r = _wiki_get({"action": "query", "prop": "extracts", "explaintext": 1, "redirects": 1, "titles": title})
         except Exception:  # noqa: BLE001
@@ -511,11 +568,14 @@ def check_claims(claims: list[dict], topic: str, queries: list[str] | None = Non
     if not claims:
         return {"checked": 0, "issues": [], "sources": [], "method": "none"}
     listing = "\n".join(f'{c["id"]}: {c["text"]}' for c in claims)
+    global _search_grounding_ok
     raw: list = []
     sources: list[str] = []
     try:
+        if not _search_grounding_ok:
+            raise AllKeysExhausted("search grounding already refused in this run")
         cfg = types.GenerateContentConfig(system_instruction=FACT_SYSTEM, tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.1)
-        text, model = call_gemini(f"Topic: {topic}\n\nClaims to check:\n{listing}", log, config=cfg, raw=raw)
+        text, model = call_gemini(f"Topic: {topic}\n\nClaims to check:\n{listing}", log, config=cfg, raw=raw, max_s=40)
         method = "google_search"
         try:
             for ch in raw[-1].candidates[0].grounding_metadata.grounding_chunks or []:
@@ -524,7 +584,9 @@ def check_claims(claims: list[dict], topic: str, queries: list[str] | None = Non
         except (AttributeError, IndexError, TypeError):
             pass
     except AllKeysExhausted:
-        log("  Google Search grounding has no quota -> checking against Wikipedia instead")
+        if _search_grounding_ok:
+            log("  Google Search grounding has no quota -> checking against Wikipedia instead")
+            _search_grounding_ok = False
         # specific queries (subject, people, songs) first: a hook-style topic is a poor search query
         context, sources = wiki_context([*(queries or []), topic])
         if not context:
@@ -607,13 +669,18 @@ def _generate_valid(topic: str, log, extra_problems: list[str] | None = None, pr
     problems = validate(sb)
     if problems:
         log(f"  storyboard needs repair ({len(problems)} issues): {problems[:3]}")
-        text, model = call_gemini(build_prompt(topic, problems + (extra_problems or []), text), log)
-        sb = StoryboardOut.model_validate_json(text)
+        # Hard failures only; soft drift (e.g. 152 words) is tolerated by the downstream stages.
+        is_hard = lambda p: "polaroid" in p or "no characters" in p or "no template" in p  # noqa: E731
+        try:
+            text2, model2 = call_gemini(build_prompt(topic, problems + (extra_problems or []), text), log)
+            sb, text, model = StoryboardOut.model_validate_json(text2), text2, model2
+        except (AllKeysExhausted, ValueError) as e:
+            if any(is_hard(p) for p in problems):
+                raise
+            log(f"  repair unavailable ({type(e).__name__}); keeping the draft")
         problems = validate(sb)
         if problems:
-            # Hard failures only; soft drift (e.g. 152 words) is tolerated by the downstream stages.
-            hard = [p for p in problems if "polaroid" in p or "no characters" in p or "no template" in p]
-            if hard:
+            if any(is_hard(p) for p in problems):
                 raise RuntimeError("Storyboard still invalid after repair:\n- " + "\n- ".join(problems))
             log(f"  accepted with minor issues: {problems}")
     return sb, text, model
@@ -623,21 +690,25 @@ def generate_storyboard(topic: str, out_path: Path = BUILD / "storyboard.json", 
     BUILD.mkdir(parents=True, exist_ok=True)
     # the queue knows the exact subject ("Artist - Song"); it makes the Wikipedia check far more precise
     subject = (subject if subject is not None else os.environ.get("TOPIC_SUBJECT", "")).strip()
+    _start_budget(SCRIPT_BUDGET_S)
     sb, text, model = _generate_valid(topic, log)
+    log(f"  draft ready, {_left():.0f}s of {SCRIPT_BUDGET_S}s left")
 
     fc: dict = {"enabled": os.environ.get("FACT_CHECK", "1") != "0", "status": "skipped"}
     if fc["enabled"]:
         try:
             report = fact_check(sb, topic, log, subject)
             rounds = 1
-            if report["issues"]:
+            if report["issues"] and _left() < REWRITE_MIN_S:
+                log(f"  {len(report['issues'])} unsupported claims but only {_left():.0f}s left: skipping the rewrite, flagging for review")
+            elif report["issues"]:
                 log("  rewriting with fact-check feedback:\n    " + "\n    ".join(fact_problems(report["issues"])[:6]))
                 try:
                     sb2, text2, model2 = _generate_valid(topic, log, fact_problems(report["issues"]), text)
                     report2 = fact_check(sb2, topic, log, subject)
                     sb, text, model, report, rounds = sb2, text2, model2, report2, 2
-                except (AllKeysExhausted, ValueError) as e:
-                    # quota ran out mid-repair: keep the checked first draft and its known issues
+                except Exception as e:  # noqa: BLE001
+                    # quota, time or a bad rewrite: keep the checked first draft and its known issues
                     log(f"  repair round unavailable ({type(e).__name__}); keeping first draft + its issues")
             # Last resort: drop unverified location tags; anything else left is flagged for a human.
             for x in report["issues"]:

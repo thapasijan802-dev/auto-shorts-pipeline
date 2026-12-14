@@ -21,6 +21,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -43,6 +44,40 @@ def _is_quota_failure(out: str) -> bool:
 
 def log(msg: str) -> None:
     print(msg, flush=True)
+
+
+def run_stages(cmd: list[str], env: dict, timeout_s: float) -> tuple[str, int | None]:
+    """Run the stages, echoing their output live (so the Actions log has real timestamps).
+    Returns (output, exit code), or exit code None if they ran out of time."""
+    p = subprocess.Popen(cmd, cwd=ROOT, env={**env, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    lines: list[str] = []
+
+    def pump() -> None:
+        for line in p.stdout:
+            lines.append(line)
+            print(line, end="", flush=True)
+
+    th = threading.Thread(target=pump, daemon=True)
+    th.start()
+    try:
+        code: int | None = p.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        code = None
+    th.join(5)
+    return "".join(lines), code
+
+
+def failure_reason(out: str, code: int | None) -> str:
+    """One honest line for the Telegram alert."""
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if code is None:
+        return f"timed out after {STAGES_TIMEOUT_S}s; last step: {lines[-1][:140] if lines else 'none'}"
+    if _is_quota_failure(out):
+        return "Gemini unavailable: every key and model was out of quota or timed out (topic stays queued)"
+    return next((ln for ln in reversed(lines) if "Error" in ln or "Exception" in ln or "Exceeded" in ln), lines[-1] if lines else "no output")[:300]
 
 
 def finish(result: dict, code: int) -> int:
@@ -85,16 +120,8 @@ def main() -> int:
     log(f"[job] {item['topic']}")
 
     t0 = time.time()
-    try:
-        p = subprocess.run(
-            [sys.executable, str(HERE / "main.py"), item["topic"], "--mode", "control", "--dispatch"],
-            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STAGES_TIMEOUT_S,
-            env={**os.environ, "TOPIC_SUBJECT": item.get("subject", "")},
-        )
-        out, code = p.stdout + p.stderr, p.returncode
-    except subprocess.TimeoutExpired as e:
-        out, code = f"stages timed out after {STAGES_TIMEOUT_S}s\n{(e.stdout or '')[-1500:]}", -1
-    print(out[-6000:], flush=True)
+    out, code = run_stages([sys.executable, str(HERE / "main.py"), item["topic"], "--mode", "control", "--dispatch"],
+                           {**os.environ, "TOPIC_SUBJECT": item.get("subject", "")}, STAGES_TIMEOUT_S)
     dt = round(time.time() - t0, 1)
 
     state = tq.load()
@@ -107,13 +134,13 @@ def main() -> int:
         return finish({"status": "dispatched", "topic": item["topic"], "tag": tag, "seconds": dt,
                        "needs_review": rep.get("needs_review", False), "stages": rep.get("stages")}, 0)
 
-    quota = _is_quota_failure(out)
+    quota = code is not None and _is_quota_failure(out)
     attempts = next(t for t in state["topics"] if t["id"] == item["id"])["attempts"]
     requeue = quota or attempts < MAX_ATTEMPTS
     tq.update(state, item["id"], status="queued" if requeue else "failed", error=out[-600:])
     tq.save(state)
     return finish({"status": "failed", "topic": item["topic"], "seconds": dt, "exit": code, "requeued": requeue,
-                   "reason": "Gemini quota exhausted" if quota else out.strip().splitlines()[-1][:300] if out.strip() else "no output"}, 1)
+                   "reason": failure_reason(out, code)}, 1)
 
 
 if __name__ == "__main__":

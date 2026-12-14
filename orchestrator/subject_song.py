@@ -28,6 +28,7 @@ from pathlib import Path
 
 UA = "auto-shorts/1.0"
 LIMIT = 3
+MAX_S = 40  # give up and use generic music rather than hold up the job
 MIN_BYTES, MAX_BYTES = 50_000, 5_000_000
 # Only download from the stores' own audio hosts, whatever URL an API response contains.
 PREVIEW_HOSTS = (".itunes.apple.com", ".mzstatic.com", ".dzcdn.net")
@@ -89,9 +90,9 @@ def score(want_title: str, want_artist: str, hit: dict) -> float:
 # ---------------------------------------------------------------- stores
 def _get(url: str, max_bytes: int = 2_000_000) -> bytes:
     last: Exception | None = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=25) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=12) as r:
                 data = r.read(max_bytes + 1)
             if len(data) > max_bytes:
                 raise ValueError("response too large")
@@ -161,8 +162,12 @@ def fetch_for(storyboard: dict, build: Path, log=print) -> dict | None:
     if not pairs:
         log("  [song] this story isn't about one identifiable song -> generic background music")
         return None
+    t0 = time.monotonic()
     for title, artist in pairs:
         for search in (search_itunes, search_deezer):
+            if time.monotonic() - t0 > MAX_S:
+                log("  [song] lookup too slow -> generic background music")
+                return None
             try:
                 hits = search(title, artist)
             except Exception as e:  # noqa: BLE001 - try the other store
