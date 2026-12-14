@@ -36,9 +36,10 @@
    "topic": "How an angry guitarist tried to sabotage a ballad and accidentally created a mega-hit",
    "subject": "Radiohead - Creep",
    "source": "auto",
-   "status": "queued",
+   "status": "running",
    "added": 1797220062,
-   "attempts": 0
+   "attempts": 1,
+   "started": 1797250001
   },
   {
    "id": "572d0a05",
