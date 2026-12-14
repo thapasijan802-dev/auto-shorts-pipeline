@@ -352,7 +352,7 @@ def build_claims(sb: StoryboardOut) -> list[dict]:
 
     for i, s in enumerate(sb.scenes, 1):
         for sentence in _SENT.split(s.narration.strip()):
-            if sentence and not sentence.endswith("?"):  # the closing comment-bait question isn't a claim
+            if sentence and not sentence.endswith("?") and words_in(sentence) >= 4:  # skip the closing question and fragments like "Ever."
                 add(i, "narration", sentence)
         if s.location_tag:
             add(i, "tag", f'The events narrated here ("{s.narration}") took place at: {s.location_tag}')
@@ -370,6 +370,34 @@ def build_claims(sb: StoryboardOut) -> list[dict]:
     return claims
 
 
+def claims_from_storyboard(storyboard: dict) -> list[dict]:
+    """Same claims as build_claims(), but from a saved storyboard.json (used by --recheck)."""
+    claims: list[dict] = []
+
+    def add(scene: int, kind: str, text: str) -> None:
+        claims.append({"id": f"c{len(claims) + 1}", "scene": scene, "kind": kind, "text": text})
+
+    for i, s in enumerate(storyboard["scenes"], 1):
+        for sentence in _SENT.split(s["narration"].strip()):
+            if sentence and not sentence.endswith("?") and words_in(sentence) >= 4:  # skip fragments like "Ever."
+                add(i, "narration", sentence)
+        if s.get("location_tag"):
+            add(i, "tag", f'The events narrated here ("{s["narration"]}") took place at: {s["location_tag"]}')
+        d, t = s.get("data") or {}, s.get("template")
+        if t == "chart_card" and d.get("highlight", {}).get("rank"):
+            h = d["highlight"]
+            add(i, "insert", f'"{h.get("title")}" by {h.get("artist") or "the artist"} was at #{h["rank"]} on the chart "{d.get("title")}".')
+        elif t == "tally_counter" and d.get("count") is not None:
+            label = (d.get("label") or "").replace("*", "")
+            if d.get("style") == "rolling":
+                add(i, "insert", f"{d['count']:,} {d.get('suffix') or ''} ({label}).".strip())
+            else:
+                add(i, "insert", f'Count of "{label}": {d["count"]}' + (f" (at {d['tag']})" if d.get("tag") else "") + ".")
+        elif t == "taped_setlist" and d.get("items"):
+            add(i, "insert", f'"{d.get("title")}" listed these songs: {", ".join(d["items"])}.')
+    return claims
+
+
 def _parse_verdicts(text: str) -> list[dict]:
     a, b = text.find("["), text.rfind("]")
     if a < 0 or b <= a:
@@ -377,33 +405,121 @@ def _parse_verdicts(text: str) -> list[dict]:
     return json.loads(text[a : b + 1])
 
 
-def fact_check(sb: StoryboardOut, topic: str, log=print) -> dict:
-    claims = build_claims(sb)
+# ---- Wikipedia grounding: the $0 fallback when Google Search grounding has no free quota
+WIKI_API = "https://en.wikipedia.org/w/api.php"
+WIKI_UA = "auto-shorts-factcheck/1.0 (automated music-history fact checker)"
+WIKI_FACT_SYSTEM = FACT_SYSTEM.replace(
+    "Use Google Search for every claim.",
+    "Judge every claim ONLY against the Wikipedia excerpts provided. If the excerpts do not state the "
+    "specific detail, the verdict is \"unverifiable\" - never fill gaps from memory.",
+)
+
+
+def _wiki_get(params: dict) -> dict:
+    import urllib.parse
+    import urllib.request
+
+    url = WIKI_API + "?" + urllib.parse.urlencode({**params, "format": "json", "formatversion": 2})
+    req = urllib.request.Request(url, headers={"User-Agent": WIKI_UA})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read())
+
+
+def wiki_context(queries: list[str], max_pages: int = 4, per_page: int = 45000) -> tuple[str, list[str]]:
+    titles: list[str] = []
+    for q in queries:
+        try:
+            hits = _wiki_get({"action": "query", "list": "search", "srsearch": q, "srlimit": 2})["query"]["search"]
+        except Exception:  # noqa: BLE001 - a failed search just means less context
+            continue
+        for h in hits:
+            if h["title"] not in titles:
+                titles.append(h["title"])
+        if len(titles) >= max_pages:
+            break
+    parts, urls = [], []
+    for t in titles[:max_pages]:
+        try:
+            pages = _wiki_get({"action": "query", "prop": "extracts", "explaintext": 1, "redirects": 1, "titles": t})["query"]["pages"]
+        except Exception:  # noqa: BLE001
+            continue
+        for p in pages:
+            if p.get("extract"):
+                parts.append(f"=== Wikipedia: {p['title']} ===\n{p['extract'][:per_page]}")
+                urls.append("https://en.wikipedia.org/wiki/" + p["title"].replace(" ", "_"))
+    return "\n\n".join(parts), urls
+
+
+def check_claims(claims: list[dict], topic: str, queries: list[str] | None = None, log=print) -> dict:
+    """Verify claims: Google Search grounding first; if that has no quota, Wikipedia-grounded."""
     if not claims:
-        return {"checked": 0, "issues": [], "sources": []}
+        return {"checked": 0, "issues": [], "sources": [], "method": "none"}
+    listing = "\n".join(f'{c["id"]}: {c["text"]}' for c in claims)
     raw: list = []
-    prompt = f"Topic: {topic}\n\nClaims to check:\n" + "\n".join(f'{c["id"]}: {c["text"]}' for c in claims)
-    cfg = types.GenerateContentConfig(
-        system_instruction=FACT_SYSTEM,
-        tools=[types.Tool(google_search=types.GoogleSearch())],
-        temperature=0.1,
-    )
-    text, model = call_gemini(prompt, log, config=cfg, raw=raw)
+    sources: list[str] = []
+    try:
+        cfg = types.GenerateContentConfig(system_instruction=FACT_SYSTEM, tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.1)
+        text, model = call_gemini(f"Topic: {topic}\n\nClaims to check:\n{listing}", log, config=cfg, raw=raw)
+        method = "google_search"
+        try:
+            for ch in raw[-1].candidates[0].grounding_metadata.grounding_chunks or []:
+                if ch.web and ch.web.uri and ch.web.uri not in sources:
+                    sources.append(ch.web.uri)
+        except (AttributeError, IndexError, TypeError):
+            pass
+    except AllKeysExhausted:
+        log("  Google Search grounding has no quota -> checking against Wikipedia instead")
+        context, sources = wiki_context([topic, *(queries or [])])
+        if not context:
+            raise
+        cfg = types.GenerateContentConfig(system_instruction=WIKI_FACT_SYSTEM, response_mime_type="application/json", temperature=0.1)
+        text, model = call_gemini(f"Topic: {topic}\n\nSOURCE EXCERPTS:\n{context}\n\nClaims to check:\n{listing}", log, config=cfg)
+        method = "wikipedia"
     verdicts = {v.get("id"): v for v in _parse_verdicts(text)}
     issues = []
     for c in claims:
         v = verdicts.get(c["id"], {"verdict": "unverifiable", "note": "not returned by checker"})
         if v.get("verdict") != "supported":
             issues.append({**c, "verdict": v.get("verdict"), "note": v.get("note"), "correction": v.get("correction")})
-    sources: list[str] = []
-    try:
-        for ch in raw[-1].candidates[0].grounding_metadata.grounding_chunks or []:
-            if ch.web and ch.web.uri and ch.web.uri not in sources:
-                sources.append(ch.web.uri)
-    except (AttributeError, IndexError, TypeError):
-        pass
-    log(f"  fact-check ({model}): {len(claims)} claims, {len(issues)} not supported, {len(sources)} sources")
-    return {"checked": len(claims), "issues": issues, "sources": sources[:20], "model": model}
+    log(f"  fact-check ({method}, {model}): {len(claims)} claims, {len(issues)} not supported, {len(sources)} sources")
+    return {"checked": len(claims), "issues": issues, "sources": sources[:20], "model": model, "method": method}
+
+
+def _queries_from_storyboard(storyboard: dict) -> list[str]:
+    """Extra Wikipedia searches: named people and charted songs, beyond the topic itself."""
+    q: list[str] = []
+    for s in storyboard["scenes"]:
+        for c in s.get("characters") or []:
+            if c.get("nameplate"):
+                q.append(c["nameplate"].title())
+        h = (s.get("data") or {}).get("highlight") or {}
+        if h.get("title"):
+            q.append(f'{h["title"]} {h.get("artist") or ""} song'.strip())
+    return list(dict.fromkeys(q))[:4]
+
+
+def fact_check(sb: StoryboardOut, topic: str, log=print) -> dict:
+    queries = list(dict.fromkeys(
+        [c.nameplate.title() for s in sb.scenes for c in (s.characters or []) if c.nameplate]
+        + [f"{s.chart_song} {s.chart_artist or ''} song".strip() for s in sb.scenes if s.chart_song]
+    ))[:4]
+    return check_claims(build_claims(sb), topic, queries, log)
+
+
+def recheck_storyboard(path: Path, log=print) -> dict:
+    """Re-run the fact-check on a saved storyboard (e.g. one flagged 'unavailable' for quota).
+    It only flags; rewriting would change the narration and need Stages 2 and 4 again."""
+    sb = json.loads(path.read_text("utf-8"))
+    report = check_claims(claims_from_storyboard(sb), sb.get("topic") or "", _queries_from_storyboard(sb), log)
+    for x in report["issues"]:
+        if x["kind"] == "tag":
+            sb["scenes"][x["scene"] - 1]["location_tag"] = None
+    remaining = [x for x in report["issues"] if x["kind"] != "tag"]
+    sb["fact_check"] = {"enabled": True, "status": "done", "rounds": 1, "method": report["method"], "checked": report["checked"],
+                        "issues": remaining, "sources": report["sources"], "rechecked": True}
+    sb["needs_review"] = bool(remaining)
+    path.write_text(json.dumps(sb, indent=2, ensure_ascii=False) + "\n", "utf-8")
+    return sb["fact_check"]
 
 
 def fact_problems(issues: list[dict]) -> list[str]:
@@ -456,7 +572,7 @@ def generate_storyboard(topic: str, out_path: Path = BUILD / "storyboard.json", 
                 if x["kind"] == "tag":
                     sb.scenes[x["scene"] - 1].location_tag = None
             remaining = [x for x in report["issues"] if x["kind"] != "tag"]
-            fc.update(status="done", rounds=rounds, checked=report["checked"], issues=remaining, sources=report["sources"])
+            fc.update(status="done", rounds=rounds, method=report.get("method"), checked=report["checked"], issues=remaining, sources=report["sources"])
         except (AllKeysExhausted, ValueError) as e:
             # Never block the pipeline on the checker (free-tier quota, unparseable output),
             # but never let an unchecked script look checked: flag it for a human.
@@ -474,8 +590,15 @@ def generate_storyboard(topic: str, out_path: Path = BUILD / "storyboard.json", 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Stage 1: Gemini storyboard")
-    ap.add_argument("topic")
+    ap.add_argument("topic", nargs="?")
+    ap.add_argument("--recheck", metavar="STORYBOARD", help="re-run only the fact-check on a saved storyboard.json")
     args = ap.parse_args()
+    if args.recheck:
+        fc = recheck_storyboard(Path(args.recheck))
+        print(json.dumps({k: fc[k] for k in ("method", "checked", "sources")} | {"issues": [f"scene {x['scene']}: {x['text']} -> {x['verdict']}: {x.get('note')}" for x in fc["issues"]]}, indent=2, ensure_ascii=False))
+        return 0
+    if not args.topic:
+        ap.error("topic is required (or use --recheck)")
     generate_storyboard(args.topic)
     return 0
 
