@@ -165,7 +165,7 @@ def compile_manifest(storyboard_path: Path, words_path: Path, out_path: Path = B
     for i, s in enumerate(sb["scenes"]):
         start = starts[i]
         dur = (starts[i + 1] if i + 1 < n else end_frame) - start
-        scene = {k: v for k, v in s.items() if k not in ("beat", "narration")}
+        scene = {k: v for k, v in s.items() if k not in ("beat", "narration", "speech")}
         scene.update(start_frame=start, duration_frames=dur)
         scene_cues = sfx_for(scene)
         for key, off in scene_cues:
@@ -186,6 +186,8 @@ def compile_manifest(storyboard_path: Path, words_path: Path, out_path: Path = B
         "height": HEIGHT,
         "duration_frames": end_frame,
         "topic": sb.get("topic"),
+        # where the story turns: Stage 6 lands the song's strongest section here
+        "climax_frame": next((s["start_frame"] for s, src in zip(scenes, sb["scenes"]) if src.get("beat") == "breakout"), None),
         # bgm is always set: Stage 6 falls back to it if the song preview is missing or unreadable
         "audio": {"voiceover": "build/voiceover.mp3", "bgm": BGM_PATH, "subject_song": song},
         "scenes": scenes,

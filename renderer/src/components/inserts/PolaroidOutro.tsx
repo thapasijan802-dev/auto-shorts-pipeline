@@ -6,7 +6,7 @@ import { entrance } from "../../lib/motion";
 import { COLORS, MARKER, MONTSERRAT } from "../../lib/fonts";
 import { useScenes } from "../../lib/ScenesContext";
 import { Stage3D } from "../Stage3D";
-import { Backdrop } from "./shared";
+import { Accented, Backdrop } from "./shared";
 
 /**
  * 2D/3D outro: a tilted Polaroid drops in with a shutter flash. The photo is either a live
@@ -77,7 +77,10 @@ export const PolaroidOutro: React.FC<{ data: Record<string, unknown> }> = ({ dat
             transform: `rotate(-1deg) translateY(${interpolate(captionP, [0, 1], [12, 0])}px)`,
           }}
         >
-          {caption}
+          {/* *starred* words in a dark gold that stays readable on white */}
+          <span>
+            <Accented text={caption} accent="#b07a00" />
+          </span>
         </div>
       </div>
 

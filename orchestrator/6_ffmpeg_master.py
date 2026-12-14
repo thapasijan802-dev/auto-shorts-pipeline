@@ -4,7 +4,7 @@ Stage 6 - Audio mastering + mux (runs on the CI runner right after Remotion).
 
   voiceover                               0 dB reference
 + background music, ducked by a timestamp-driven envelope (levels relative to the voice, see LEVELS):
-      the subject song's 30 s preview if the job has one (crossfade-looped), else the generic BGM bed
+      a bed built from the subject song's preview if the job has one (music_bed.py), else the generic BGM
 + SFX cues from final_manifest.json (each at its frame, at its gain)
 -> two-pass loudnorm to -14 LUFS / -1.5 dBTP / LRA 11
 -> muxed with build/raw_video.mp4 (video stream copied, no re-encode) -> build/final_short.mp4
@@ -37,10 +37,9 @@ LOUDNORM_TP = -2.0  # 0.5 dB below the -1.5 dBTP spec: AAC encoding adds ~0.1-0.
 # sits lower under speech and only swells a little between sentences.
 LEVELS = {
     "bgm": {"speech": -18.0, "pause": -10.0, "outer": -10.0, "merge": 0.45},
-    "song": {"speech": -24.0, "pause": -19.0, "outer": -12.0, "merge": 0.30},
+    "song": {"speech": -16.0, "pause": -9.0, "outer": -6.0, "merge": 0.22},
 }
-RAMP_S = 0.15
-XFADE_S = 2.5  # crossfade between loops of the song preview
+RAMP_S = 0.12
 SONG_FADE_OUT_S = 0.6  # the tail after the last word is only ~1.8 s, and the swell should be heard
 
 
@@ -96,38 +95,35 @@ def duration_s(path: Path) -> float:
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
-def loop_graph(first_input: int, length: float, total: float, fmt: str) -> tuple[int, list[str]]:
-    """Filter chains that loop a `length`-second clip over `total` seconds with equal-power crossfades,
-    ending in [loop]. Uses only volume/adelay/amix: the bundled FFmpeg has no afade/acrossfade."""
-    xf = min(XFADE_S, length / 4)
-    step = length - xf
-    n = max(1, math.ceil((total - xf) / step))
-    chains = []
-    for i in range(n):
-        fade_in = f"sin(PI/2*clip(t/{xf:.3f},0,1))" if i else "1"
-        fade_out = f"sin(PI/2*clip(({length:.3f}-t)/{xf:.3f},0,1))" if i < n - 1 else "1"
-        chains.append(f"[{first_input + i}:a]{fmt},atrim=0:{length:.3f},asetpts=PTS-STARTPTS,"
-                      f"volume='{fade_in}*{fade_out}':eval=frame,adelay={round(i * step * 1000)}:all=1[l{i}]")
-    chains.append("".join(f"[l{i}]" for i in range(n)) + f"amix=inputs={n}:normalize=0:duration=longest[loop]")
-    return n, chains
+def song_bed(manifest: dict, total_s: float) -> tuple[Path, dict]:
+    """Decode the preview and build a bed of the video's length (EQ, strongest section on the climax)."""
+    import music_bed
+
+    src, raw, bed = ROOT / manifest["audio"]["subject_song"]["file"], BUILD / "song_raw.wav", BUILD / "song_bed.wav"
+    if duration_s(src) < 10:
+        raise ValueError("preview too short")
+    _ff(["-i", str(src), "-map", "0:a:0", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", "-y", str(raw)])
+    climax = manifest.get("climax_frame")
+    info = music_bed.build(raw, bed, total_s, climax / manifest["fps"] if climax is not None else 0.62 * total_s)
+    raw.unlink(missing_ok=True)
+    return bed, info
 
 
-def pick_music(manifest: dict) -> tuple[str, Path, float, float, dict | None]:
-    """(kind, file, LUFS, length, song info). Falls back to the generic bed if the song is unusable."""
+def pick_music(manifest: dict, total_s: float) -> tuple[str, Path, float, dict]:
+    """(kind, file, LUFS, details). Falls back to the generic bed if the song is unusable."""
     from subject_song import enabled
 
-    song = manifest["audio"].get("subject_song")
-    if song and enabled():
-        path = BUILD / Path(song["file"]).name
+    if manifest["audio"].get("subject_song") and enabled():
         try:
-            length, lufs = duration_s(path), float(loudness(path)["input_i"])
-            if length < 10 or not math.isfinite(lufs) or lufs < -45:
-                raise ValueError(f"unusable preview ({length:.1f}s, {lufs} LUFS)")
-            return "song", path, lufs, length, song
+            path, info = song_bed(manifest, total_s)
+            lufs = float(loudness(path)["input_i"])
+            if not math.isfinite(lufs) or lufs < -45:
+                raise ValueError(f"unusable preview ({lufs} LUFS)")
+            return "song", path, lufs, info
         except Exception as e:  # noqa: BLE001 - a bad preview must never cost us the video
             print(f"  [song] falling back to generic music: {type(e).__name__}: {str(e)[-160:]}", flush=True)
     bgm = ROOT / (manifest["audio"].get("bgm") or "assets/bgm/ambient_pad.mp3")
-    return "bgm", bgm, float(loudness(bgm)["input_i"]), 0.0, None
+    return "bgm", bgm, float(loudness(bgm)["input_i"]), {}
 
 
 def build_premix(manifest: dict, out_wav: Path, stems: bool = False) -> dict:
@@ -139,7 +135,8 @@ def build_premix(manifest: dict, out_wav: Path, stems: bool = False) -> dict:
     cues = [c for c in manifest.get("sfx_cues", []) if (ROOT / c["file"]).exists()]
 
     # relative levels from measured loudness, so the duck depth is exact for any music file
-    kind, music, music_lufs, length, song = pick_music(manifest)
+    kind, music, music_lufs, bed_info = pick_music(manifest, T)
+    song = manifest["audio"]["subject_song"] if kind == "song" else None
     lv = LEVELS[kind]
     vo_lufs = float(loudness(vo)["input_i"])
     gain = {k: (vo_lufs + lv[k]) - music_lufs for k in ("speech", "pause", "outer")}
@@ -150,20 +147,17 @@ def build_premix(manifest: dict, out_wav: Path, stems: bool = False) -> dict:
     g = [f"[0:a]{fmt},apad,atrim=0:{T:.3f}[vo]"]
     inputs = ["-i", str(vo)]
     if kind == "song":
-        n, chains = loop_graph(1, length, T, fmt)
-        inputs += ["-i", str(music)] * n
-        g += chains
+        inputs += ["-i", str(music)]
         envelope += f"*clip(({T:.3f}-t)/{SONG_FADE_OUT_S},0,1)"
-        g.append(f"[loop]atrim=0:{T:.3f},volume='{envelope}':eval=frame[bgm]")
+        g.append(f"[1:a]{fmt},atrim=0:{T:.3f},volume='{envelope}':eval=frame[bgm]")
     else:
-        n = 1
         inputs += ["-stream_loop", "-1", "-i", str(music)]
         g.append(f"[1:a]{fmt},atrim=0:{T:.3f},volume='{envelope}':eval=frame[bgm]")
     labels = ["[vo]", "[bgm]"]
     for i, c in enumerate(cues):
         inputs += ["-i", str(ROOT / c["file"])]
         ms = round(c["frame"] / fps * 1000)
-        g.append(f"[{i + 1 + n}:a]{fmt},adelay={ms}:all=1,volume={c['gain_db']}dB[s{i}]")
+        g.append(f"[{i + 2}:a]{fmt},adelay={ms}:all=1,volume={c['gain_db']}dB[s{i}]")
         labels.append(f"[s{i}]")
     if stems:
         g, labels = [x for x in g if not re.search(r"\[(vo|s\d+)\]$", x)], ["[bgm]"]
@@ -173,7 +167,7 @@ def build_premix(manifest: dict, out_wav: Path, stems: bool = False) -> dict:
     return {"T": T, "voice_lufs": round(vo_lufs, 1), "music": kind,
             "song": f"{song['title']} - {song['artist']}" if song else None,
             "music_speech_lu": lv["speech"], "music_pause_lu": lv["pause"], "music_outer_lu": lv["outer"],
-            "loops": n, "speech_segments": len(segs)}
+            "bed": bed_info, "speech_segments": len(segs)}
 
 
 def master(manifest_path: Path = BUILD / "final_manifest.json", video: Path = BUILD / "raw_video.mp4", out: Path = BUILD / "final_short.mp4") -> dict:
@@ -183,22 +177,27 @@ def master(manifest_path: Path = BUILD / "final_manifest.json", video: Path = BU
     info = build_premix(manifest, premix)
     T = info.pop("T")
     m = loudness(premix)
-    ln = (
-        f"loudnorm=I={TARGET['I']}:TP={LOUDNORM_TP}:LRA={TARGET['LRA']}"
-        f":measured_I={m['input_i']}:measured_TP={m['input_tp']}:measured_LRA={m['input_lra']}"
-        f":measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true"
-    )
-    _ff([
-        "-i", str(video), "-i", str(premix),
-        "-map", "0:v:0", "-map", "1:a:0",
-        "-af", f"{ln},aresample=48000",
-        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-        "-t", f"{T:.3f}", "-movflags", "+faststart", "-y", str(out),
-    ])
+    # AAC adds inter-sample overshoot that depends on the music, so re-master with more headroom if needed
+    for tp in (LOUDNORM_TP, LOUDNORM_TP - 0.8, LOUDNORM_TP - 1.6):
+        ln = (
+            f"loudnorm=I={TARGET['I']}:TP={tp}:LRA={TARGET['LRA']}"
+            f":measured_I={m['input_i']}:measured_TP={m['input_tp']}:measured_LRA={m['input_lra']}"
+            f":measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true"
+        )
+        _ff([
+            "-i", str(video), "-i", str(premix),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-af", f"{ln},aresample=48000",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+            "-t", f"{T:.3f}", "-movflags", "+faststart", "-y", str(out),
+        ])
+        f = loudness(out)
+        final = {"I": float(f["input_i"]), "TP": float(f["input_tp"]), "LRA": float(f["input_lra"])}
+        ok = abs(final["I"] - TARGET["I"]) <= 1.0 and final["TP"] <= TARGET["TP"]
+        if final["TP"] <= TARGET["TP"]:
+            break
     premix.unlink(missing_ok=True)
-    f = loudness(out)
-    final = {"I": float(f["input_i"]), "TP": float(f["input_tp"]), "LRA": float(f["input_lra"])}
-    ok = abs(final["I"] - TARGET["I"]) <= 1.0 and final["TP"] <= TARGET["TP"]
+    (BUILD / "song_bed.wav").unlink(missing_ok=True)
     return {"out": str(out), "duration_s": round(T, 2), "sfx_cues": len(manifest.get("sfx_cues", [])),
             "premix_lufs": float(m["input_i"]), **info, "final": final, "spec_ok": ok}
 

@@ -142,6 +142,8 @@ export const manifestSchema = z.object({
     })
     .optional(),
   topic: z.string().nullable().optional(),
+  /** first frame of the breakout beat; used by Stage 6 to place the song's chorus */
+  climax_frame: z.number().int().nonnegative().nullable().optional(),
 });
 
 export type Manifest = z.infer<typeof manifestSchema>;

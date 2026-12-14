@@ -64,7 +64,7 @@ def run_script(topic: str) -> dict:
 
 def run_tts() -> dict:
     sb = json.loads(SB.read_text("utf-8"))
-    stage(2).generate_audio(" ".join(s["narration"].strip() for s in sb["scenes"]))
+    stage(2).generate_audio(" ".join((s.get("speech") or s["narration"]).strip() for s in sb["scenes"]))
     d = json.loads(WORDS.read_text("utf-8"))
     return {"words": len(d["words"]), "voice_s": round(d["duration_ms"] / 1000, 1)}
 

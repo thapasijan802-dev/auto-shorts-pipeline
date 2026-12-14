@@ -66,7 +66,7 @@ class Character(BaseModel):
 
 class SceneOut(BaseModel):
     beat: Beat
-    narration: str = Field(description="The exact voiceover words spoken during this scene (5-16 words)")
+    narration: str = Field(description="The exact words spoken in this scene (5-16 words), conversational, may contain [beat] or [pause] cues")
     type: Literal["3d_scene", "2d_insert"]
     # 3D scene fields
     environment: Optional[Environment] = None
@@ -110,21 +110,35 @@ class StoryboardOut(BaseModel):
 
 # ---------------------------------------------------------------- prompt
 SYSTEM = """You are the writer-director of 55-second vertical storytelling shorts about music and history,
-in a calm, intimate, slightly melancholic narrator voice (not hyped).
+told like a friend leaning in with a story they can't believe is true. Warm, close, a little wry. Not hyped.
 
 VOICEOVER (the concatenated `narration` of all scenes):
-- 140-150 words total (this narrator reads ~2.7 words/sec, so 140+ words is needed for a 52-58s video). Short punchy sentences, micro-pauses ("Too depressing. It flopped.").
+- 165-180 words total (the narrator speaks about 3.2 words a second). It is SPOKEN. Write for the ear, not the page.
+- Contractions everywhere: didn't, wasn't, couldn't, he'd, that's.
+- Mix very short punches ("He hated it." "Then he snapped.") with longer lines that build.
+- Plain, physical verbs. Say what people did, wanted and felt. Put us in the room.
+- Talk to the viewer now and then: "Here's the thing.", "Guess what happened next."
+- Every scene makes you need the next one. Hold the twist back until it lands.
+- Never sound like an encyclopedia, press release or essay. Banned: "record their new potential tracks",
+  "disrupt the delicate flow", "absolute, deliberate force", "went on to", "would later become",
+  "was met with", "iconic", "legendary", "masterpiece", "commercial success", "critical acclaim", "testament to".
+  STIFF: "The guitarist disliked the composition and attempted to disrupt the recording."
+  SPOKEN: "He couldn't stand it. [beat] So he tried to wreck it."
+- PAUSE CUES: put [beat] (short) or [pause] (longer) in the narration where a storyteller would stop. They are
+  silent and never shown. Use 4-7 in total, always after a finished sentence: one after the hook, a [pause]
+  right before the twist, and around the best punch lines. Never two in a row, never inside a sentence.
 - Strict 5-beat arc, in order, labelled with `beat`:
-  1 hook (0-4s): state the subject and the paradox immediately.
-  2 setup (4-18s): backstory.
-  3 conflict (18-34s): the flop, the struggle.
-  4 breakout (34-48s): the twist that changed everything.
-  5 irony_cta (48-58s): the irony, then an emotional comment-bait question.
+  1 hook (0-4s): the strangest true thing about this story, in one or two short sentences.
+  2 setup (4-18s): who they were and what they wanted.
+  3 conflict (18-34s): it goes wrong.
+  4 breakout (34-48s): the twist that changed everything. Its first sentence is the moment itself.
+  5 irony_cta (48-58s): the irony, then a question people will want to answer in the comments.
 - FACTS: only use well-documented facts. Never invent quotes, chart positions, numbers, dates or
-  places. If unsure of a figure, leave it out or phrase it without the number.
+  places. If unsure of a figure, leave it out or phrase it without the number. Vivid never means made up:
+  no invented dialogue, reactions, gestures or scenes. Get the energy from rhythm and word choice.
 
 VISUALS (one scene per narration chunk):
-- Each scene's narration is 5-16 words (about 2-6 seconds of speech). 10-16 scenes total.
+- Each scene's narration is 5-16 words (about 2-6 seconds of speech). 12-16 scenes total.
 - Visual reset rule: alternate `3d_scene` and `2d_insert`; never 3 scenes of the same type in a row.
 - Scene 1 is a 3d_scene. The LAST scene is a 2d_insert `polaroid_outro` whose polaroid_caption is the
   comment-bait question and polaroid_cta is like "FOLLOW FOR THE NEXT SONG".
@@ -152,8 +166,15 @@ VISUALS (one scene per narration chunk):
 """
 
 
+_subject = ""  # exact subject from the queue ("Artist - Song"); the topic alone can be ambiguous
+
+
 def build_prompt(topic: str, problems: list[str] | None = None, previous: str | None = None) -> str:
-    p = f"Topic: {topic}\n\nWrite the storyboard."
+    p = f"Topic: {topic}\n"
+    if _subject:
+        p += (f"This story is about: {_subject}\nThat is the only correct story. The topic line is just a teaser; do not "
+              "guess a different artist or song. Name the artist and the song out loud within the first three scenes.\n")
+    p += "\nWrite the storyboard."
     if problems:
         p += (
             "\n\nYour previous storyboard had these problems. Fix ALL of them and return the full corrected storyboard:\n- "
@@ -173,7 +194,13 @@ class TimeBudgetExceeded(AllKeysExhausted):
 
 
 _deadline: float | None = None
-_search_grounding_ok = True  # set False after the first refusal: these keys have no search allowance
+# Google Search grounding has never been allowed on the free keys and costs ~20-40 s to be refused, so it is
+# opt-in (GOOGLE_SEARCH_CHECK=1). Set False after the first refusal in a run.
+_search_grounding_ok = os.environ.get("GOOGLE_SEARCH_CHECK", "0") == "1"
+
+
+_missing_models: set[str] = set()
+_failed_models: dict[str, float] = {}
 
 
 def _start_budget(seconds: float) -> None:
@@ -249,7 +276,9 @@ def call_gemini(prompt: str, log=print, config: types.GenerateContentConfig | No
     config = config or storyboard_config()
     errors: list[str] = []
     stop_at = time.monotonic() + min(_left(), max_s or float("inf"))
-    for model in _models():
+    # models that failed on every key earlier in this run go last (and unavailable ones are skipped)
+    order = sorted((m for m in _models() if m not in _missing_models), key=lambda m: _failed_models.get(m, 0))
+    for model in order:
         model_missing = False
         for i, key in enumerate(keys):
             # keep a reference (an inline client is GC'd mid-request); hard timeout so a stalled
@@ -272,6 +301,7 @@ def call_gemini(prompt: str, log=print, config: types.GenerateContentConfig | No
                 if code == 404:
                     log(f"  model {model} unavailable -> next model")
                     model_missing = True
+                    _missing_models.add(model)
                     break
                 timed_out = "timeout" in type(e).__name__.lower() or "timed out" in msg.lower()
                 if code in (429, 500, 502, 503, 504) or "RESOURCE_EXHAUSTED" in msg or timed_out:
@@ -282,19 +312,49 @@ def call_gemini(prompt: str, log=print, config: types.GenerateContentConfig | No
         if not model_missing:
             # every key hit quota on a model that exists; still try the next model (separate quota)
             log(f"  all keys exhausted on {model} -> next model")
+            _failed_models[model] = time.monotonic()
     raise AllKeysExhausted("All Gemini keys/models failed:\n  " + "\n  ".join(errors))
 
 
 # ---------------------------------------------------------------- validation + conversion
+_CUE = re.compile(r"\s*\[(?:beat|pause)\]\s*", re.I)
+_CONTRACTION = re.compile(r"\b\w+(?:n['’]t|['’](?:d|ll|re|ve|m)|(?:it|that|here|there|what|who|he|she|let)['’]s)\b", re.I)
+_STIFF = re.compile(r"potential tracks|delicate flow|deliberate force|went on to|would later become|was met with|\biconic\b|"
+                    r"\blegendary\b|masterpiece|commercial success|critical acclaim|testament to", re.I)
+
+
+def strip_cues(text: str) -> str:
+    """Narration as shown, checked and counted: without the [beat]/[pause] cues only Stage 2 needs."""
+    return " ".join(_CUE.sub(" ", text).split())
+
+
 def words_in(text: str) -> int:
     return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'’\-]*", text))
 
 
+def names_subject(sb: StoryboardOut, subject: str) -> bool:
+    """Does the script mention the queue's subject at all? Catches a model telling some other story."""
+    words = {w for w in re.findall(r"[a-z0-9]+", subject.lower()) if len(w) >= 4 and w not in ("with", "from", "records", "song", "audition")}
+    text = " ".join([*(strip_cues(s.narration) for s in sb.scenes), *(c.nameplate or "" for s in sb.scenes for c in s.characters or [])])
+    return not words or bool(words & set(re.findall(r"[a-z0-9]+", text.lower())))
+
+
 def validate(sb: StoryboardOut) -> list[str]:
     problems: list[str] = []
-    total = sum(words_in(s.narration) for s in sb.scenes)
-    if not 136 <= total <= 156:
-        problems.append(f"Voiceover is {total} words; it must be 140-150.")
+    if _subject and not names_subject(sb, _subject):
+        problems.append(f"WRONG STORY: this must be about {_subject}, and must say so out loud. Start over with the right story.")
+    total = sum(words_in(strip_cues(s.narration)) for s in sb.scenes)
+    if not 155 <= total <= 190:
+        problems.append(f"Voiceover is {total} words; it must be 165-180.")
+    speech = " ".join(s.narration for s in sb.scenes)
+    cues = len(_CUE.findall(speech))
+    if not 3 <= cues <= 8:
+        problems.append(f"There are {cues} [beat]/[pause] cues; use 4-7, after finished sentences, with a [pause] right before the twist.")
+    if len(_CONTRACTION.findall(speech)) < 4:
+        problems.append("It reads like an essay: use contractions (didn't, wasn't, he'd) and short spoken sentences throughout.")
+    stiff = sorted({m.lower() for m in _STIFF.findall(speech)})
+    if stiff:
+        problems.append(f"Replace stiff or cliched phrasing with plain spoken words: {stiff}")
     beats = [s.beat for s in sb.scenes]
     seen = [b for i, b in enumerate(beats) if i == 0 or beats[i - 1] != b]
     if seen != BEAT_ORDER:
@@ -311,7 +371,7 @@ def validate(sb: StoryboardOut) -> list[str]:
             break
     prop_names = set(BASE_PROPS) | {p.name for p in sb.new_props}
     for i, s in enumerate(sb.scenes, 1):
-        n = words_in(s.narration)
+        n = words_in(strip_cues(s.narration))
         if not 3 <= n <= 18:
             problems.append(f"Scene {i} narration has {n} words (needs 5-16).")
         if s.type == "3d_scene" and not s.characters:
@@ -343,7 +403,7 @@ def to_storyboard(sb: StoryboardOut, topic: str, model: str) -> dict:
     first_3d_id = None
     for i, s in enumerate(sb.scenes, 1):
         sid = f"scene_{i:02d}"
-        base = {"id": sid, "beat": s.beat, "narration": s.narration.strip(), "type": s.type}
+        base = {"id": sid, "beat": s.beat, "narration": strip_cues(s.narration), "speech": " ".join(s.narration.split()), "type": s.type}
         if i == 1:
             base["title_overlay"] = {"text": sb.title.upper(), "accent": sb.title_accent}
         if s.type == "3d_scene":
@@ -404,7 +464,7 @@ Storytelling tone ("haunting", "exploded", "quietly faded") is fine if the under
 Return ONLY a JSON array, no prose:
 [{"id": "c1", "verdict": "supported|contradicted|unverifiable", "note": "short reason", "correction": "accurate fact if known, else null"}]"""
 
-_SENT = re.compile(r"(?<=[.!?])\s+")
+_SENT = re.compile(r"(?<=[.!?])(?<!\b[A-Z]\.)\s+")  # not after an initial ("Paul Q. Kolderie")
 
 
 _DOC_TITLE = re.compile(
@@ -439,11 +499,11 @@ def build_claims(sb: StoryboardOut) -> list[dict]:
         claims.append({"id": f"c{len(claims) + 1}", "scene": scene, "kind": kind, "text": text})
 
     for i, s in enumerate(sb.scenes, 1):
-        for sentence in _SENT.split(s.narration.strip()):
+        for sentence in _SENT.split(strip_cues(s.narration)):
             if sentence and not sentence.endswith("?") and words_in(sentence) >= 4:  # skip the closing question and fragments like "Ever."
                 add(i, "narration", sentence)
         if s.location_tag:
-            add(i, "tag", f'The events narrated here ("{s.narration}") took place at: {s.location_tag}')
+            add(i, "tag", f'The events narrated here ("{strip_cues(s.narration)}") took place at: {s.location_tag}')
         t = s.template
         if t == "chart_card" and s.chart_rank:
             add(i, "insert", f'"{s.chart_song}" by {s.chart_artist or "the artist"} was at #{s.chart_rank} on the chart "{s.chart_title}".')
@@ -573,7 +633,7 @@ def check_claims(claims: list[dict], topic: str, queries: list[str] | None = Non
     sources: list[str] = []
     try:
         if not _search_grounding_ok:
-            raise AllKeysExhausted("search grounding already refused in this run")
+            raise AllKeysExhausted("search grounding is off or was refused")
         cfg = types.GenerateContentConfig(system_instruction=FACT_SYSTEM, tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.1)
         text, model = call_gemini(f"Topic: {topic}\n\nClaims to check:\n{listing}", log, config=cfg, raw=raw, max_s=40)
         method = "google_search"
@@ -670,7 +730,7 @@ def _generate_valid(topic: str, log, extra_problems: list[str] | None = None, pr
     if problems:
         log(f"  storyboard needs repair ({len(problems)} issues): {problems[:3]}")
         # Hard failures only; soft drift (e.g. 152 words) is tolerated by the downstream stages.
-        is_hard = lambda p: "polaroid" in p or "no characters" in p or "no template" in p  # noqa: E731
+        is_hard = lambda p: "WRONG STORY" in p or "polaroid" in p or "no characters" in p or "no template" in p  # noqa: E731
         try:
             text2, model2 = call_gemini(build_prompt(topic, problems + (extra_problems or []), text), log)
             sb, text, model = StoryboardOut.model_validate_json(text2), text2, model2
@@ -690,6 +750,8 @@ def generate_storyboard(topic: str, out_path: Path = BUILD / "storyboard.json", 
     BUILD.mkdir(parents=True, exist_ok=True)
     # the queue knows the exact subject ("Artist - Song"); it makes the Wikipedia check far more precise
     subject = (subject if subject is not None else os.environ.get("TOPIC_SUBJECT", "")).strip()
+    global _subject
+    _subject = subject
     _start_budget(SCRIPT_BUDGET_S)
     sb, text, model = _generate_valid(topic, log)
     log(f"  draft ready, {_left():.0f}s of {SCRIPT_BUDGET_S}s left")

@@ -62,7 +62,8 @@ export const Accented: React.FC<{ text: string; accent?: string }> = ({ text, ac
           {part.slice(1, -1)}
         </span>
       ) : (
-        <React.Fragment key={i}>{part}</React.Fragment>
+        // an unpaired asterisk is a typo, never something to show
+        <React.Fragment key={i}>{part.replace(/\*/g, "")}</React.Fragment>
       ),
     )}
   </>

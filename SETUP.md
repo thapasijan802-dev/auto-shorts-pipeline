@@ -50,8 +50,8 @@ it has the same subject, names a subject already covered, shares most of its key
 identically. Gemini's suggestions also receive the full history as an exclusion list.
 
 ## Fact-check policy
-Each script's claims are checked: Google Search grounding first (these free keys have no quota for it), then
-the relevant Wikipedia articles. Unsupported claims get one rewrite. Anything still unverified, or a check
+Each script's claims are checked: against the relevant Wikipedia articles (Google Search grounding
+is opt-in with `GOOGLE_SEARCH_CHECK=1`; free keys aren't allowed to use it). Unsupported claims get one rewrite. Anything still unverified, or a check
 that couldn't run, makes the Telegram caption say **NEEDS REVIEW**. Videos are delivered to you, never auto-posted.
 
 ## Background music
