@@ -134,7 +134,8 @@ def sfx_for(scene: dict) -> list[tuple[str, int]]:
 
 
 # ---------------------------------------------------------------- compile
-def compile_manifest(storyboard_path: Path, words_path: Path, out_path: Path = BUILD / "final_manifest.json") -> Path:
+def compile_manifest(storyboard_path: Path, words_path: Path, out_path: Path = BUILD / "final_manifest.json",
+                     song: dict | None = None) -> Path:
     sb = json.loads(storyboard_path.read_text("utf-8"))
     wj = json.loads(words_path.read_text("utf-8"))
     spoken = expand_boundaries(wj["words"])
@@ -185,7 +186,8 @@ def compile_manifest(storyboard_path: Path, words_path: Path, out_path: Path = B
         "height": HEIGHT,
         "duration_frames": end_frame,
         "topic": sb.get("topic"),
-        "audio": {"voiceover": "build/voiceover.mp3", "bgm": BGM_PATH},
+        # bgm is always set: Stage 6 falls back to it if the song preview is missing or unreadable
+        "audio": {"voiceover": "build/voiceover.mp3", "bgm": BGM_PATH, "subject_song": song},
         "scenes": scenes,
         "captions": captions,
         "sfx_cues": cues,

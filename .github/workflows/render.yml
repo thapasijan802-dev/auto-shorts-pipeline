@@ -42,6 +42,7 @@ jobs:
       FFMPEG_BIN: ${{ github.workspace }}/renderer/node_modules/@remotion/compositor-linux-x64-gnu/ffmpeg
       LD_LIBRARY_PATH: ${{ github.workspace }}/renderer/node_modules/@remotion/compositor-linux-x64-gnu
       PYTHONUNBUFFERED: "1"
+      USE_SUBJECT_SONG: ${{ vars.USE_SUBJECT_SONG || 'true' }} # "false" also makes a re-render use generic music
       # job-level so the Telegram steps' `if:` can see them (step-level env is invisible to its own if)
       TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -113,6 +114,8 @@ jobs:
           r = rep["stages"].get("5_render", {})
           lines = [f"🎬 {sb.get('topic') or 'New short'}",
                    f"{rep['stages']['6_master']['duration_s']}s · {rep.get('final_mb')} MB · render {r.get('seconds')}s ({r.get('ms_per_frame')} ms/frame)"]
+          song = rep["stages"]["6_master"].get("song")
+          lines.append(f"🎵 Preview used: {song}. Copyrighted: may be claimed or muted if posted." if song else "🎵 Generic background music")
           fc = sb.get("fact_check", {})
           if not fc or fc.get("status") in (None, "skipped"):
               lines.append("⚠️ NOT FACT-CHECKED: review every claim before posting.")

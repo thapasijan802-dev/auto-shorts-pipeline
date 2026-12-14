@@ -54,6 +54,15 @@ Each script's claims are checked: Google Search grounding first (these free keys
 the relevant Wikipedia articles. Unsupported claims get one rewrite. Anything still unverified, or a check
 that couldn't run, makes the Telegram caption say **NEEDS REVIEW**. Videos are delivered to you, never auto-posted.
 
+## Background music
+If a story is about one song, the mix uses the store's 30-second preview of it (iTunes, then Deezer), looped with
+a crossfade: 24 LU under speech, 19 in pauses, 12 in the outro. Karaoke, covers, live takes and remixes are
+rejected; with no exact match the generic bed is used. The Telegram caption says which one you got.
+- **Turn it off:** Settings -> Secrets and variables -> Actions -> **Variables** -> `USE_SUBJECT_SONG` = `false`
+  (locally: the same environment variable). Re-rendering a job after that gives a generic-music version.
+- **Rights:** previews are copyrighted and these APIs don't license them for use in videos. A posted video may be
+  claimed, muted or taken down. For posting, adding the song from the platform's own music library is safer.
+
 ## Optional: a VPS instead of the schedule workflow
 `python orchestrator/main.py --mode control --serve` runs the same queue as a persistent process with an
 in-process scheduler (`SCHEDULE_TIMES`, `SCHEDULE_TZ`) and Telegram commands (/status /queue /add /short /now

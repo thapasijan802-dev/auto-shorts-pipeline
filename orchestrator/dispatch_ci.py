@@ -88,6 +88,11 @@ def dispatch_job(build: Path = BUILD, log=print, dry_run: bool = False) -> dict:
     if missing:
         raise DispatchError(f"job incomplete, missing in {build}: {missing} (run stages 1, 2, 4 first)")
     sb = json.loads((build / "storyboard.json").read_text("utf-8"))
+    files = dict(JOB_FILES)
+    song = (json.loads((build / "final_manifest.json").read_text("utf-8")).get("audio") or {}).get("subject_song")
+    if song and (build / Path(song["file"]).name).exists():  # optional 30 s song preview
+        name = Path(song["file"]).name
+        files[name] = "audio/mp4" if name.endswith(".m4a") else "audio/mpeg"
     job_id = new_job_id()
     tag = f"job-{job_id}"
     payload = {
@@ -97,7 +102,7 @@ def dispatch_job(build: Path = BUILD, log=print, dry_run: bool = False) -> dict:
         "needs_review": bool(sb.get("needs_review")),
         "review_issues": [f"scene {x['scene']}: {x['text']}"[:180] for x in sb.get("fact_check", {}).get("issues", [])][:5],
     }
-    sizes = {f: (build / f).stat().st_size for f in JOB_FILES}
+    sizes = {f: (build / f).stat().st_size for f in files}
     if dry_run:
         log(f"  [dry-run] would create pre-release {tag} with {sizes} and dispatch render-short {payload}")
         return {"job_id": job_id, "tag": tag, "dry_run": True, "bytes": sum(sizes.values())}
@@ -111,7 +116,7 @@ def dispatch_job(build: Path = BUILD, log=print, dry_run: bool = False) -> dict:
         json.dumps({"tag_name": tag, "target_commitish": branch, "name": tag, "body": payload["topic"], "prerelease": True}).encode(),
     )
     try:
-        for name, ctype in JOB_FILES.items():
+        for name, ctype in files.items():
             _request("POST", f"{UPLOADS}/repos/{repo}/releases/{rel['id']}/assets?name={name}", token, (build / name).read_bytes(), ctype)
         _request("POST", f"{API}/repos/{repo}/dispatches", token, json.dumps({"event_type": "render-short", "client_payload": payload}).encode())
     except Exception:

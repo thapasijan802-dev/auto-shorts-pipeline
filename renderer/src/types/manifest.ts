@@ -116,6 +116,11 @@ export const manifestSchema = z.object({
     .object({
       voiceover: z.string().nullable().optional(),
       bgm: z.string().nullable().optional(),
+      /** 30 s preview of the song the story is about; used by Stage 6 only */
+      subject_song: z
+        .object({ file: z.string(), title: z.string(), artist: z.string(), source: z.string() })
+        .nullable()
+        .optional(),
     })
     .optional(),
   scenes: z.array(sceneSchema).min(1),

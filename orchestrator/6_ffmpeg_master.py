@@ -3,9 +3,8 @@
 Stage 6 - Audio mastering + mux (runs on the CI runner right after Remotion).
 
   voiceover                               0 dB reference
-+ BGM, looped, ducked by a timestamp-driven envelope:
-      exactly DUCK_LU below the voice while the narrator speaks,
-      BED_LU below it in pauses, with RAMP_S linear ramps
++ background music, ducked by a timestamp-driven envelope (levels relative to the voice, see LEVELS):
+      the subject song's 30 s preview if the job has one (crossfade-looped), else the generic BGM bed
 + SFX cues from final_manifest.json (each at its frame, at its gain)
 -> two-pass loudnorm to -14 LUFS / -1.5 dBTP / LRA 11
 -> muxed with build/raw_video.mp4 (video stream copied, no re-encode) -> build/final_short.mp4
@@ -19,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import subprocess
 import sys
@@ -32,10 +32,16 @@ BUILD = ROOT / "build"
 
 TARGET = {"I": -14.0, "TP": -1.5, "LRA": 11.0}
 LOUDNORM_TP = -2.0  # 0.5 dB below the -1.5 dBTP spec: AAC encoding adds ~0.1-0.3 dB inter-sample overshoot
-DUCK_LU = -18.0  # BGM loudness relative to the voice while speaking
-BED_LU = -10.0  # ...and in pauses / the outro
+# Music loudness relative to the voice (LU): under speech, in pauses, and before/after the narration.
+# `merge`: pauses shorter than this stay ducked. A real song is busier than the ambient pad, so it
+# sits lower under speech and only swells a little between sentences.
+LEVELS = {
+    "bgm": {"speech": -18.0, "pause": -10.0, "outer": -10.0, "merge": 0.45},
+    "song": {"speech": -24.0, "pause": -19.0, "outer": -12.0, "merge": 0.30},
+}
 RAMP_S = 0.15
-MERGE_GAP_S = 0.45  # pauses shorter than this stay ducked (no pumping between words)
+XFADE_S = 2.5  # crossfade between loops of the song preview
+SONG_FADE_OUT_S = 0.6  # the tail after the last word is only ~1.8 s, and the swell should be heard
 
 
 def _ff(args: list[str]) -> subprocess.CompletedProcess:
@@ -55,64 +61,119 @@ def loudness(path: Path, extra: list[str] | None = None) -> dict:
     return json.loads(blob[-1])
 
 
-def speech_segments(manifest: dict) -> list[tuple[float, float]]:
+def speech_segments(manifest: dict, merge_gap: float) -> list[tuple[float, float]]:
     fps = manifest["fps"]
     segs: list[list[float]] = []
     for c in manifest.get("captions", []):
         a, b = c["start_frame"] / fps, c["end_frame"] / fps
-        if segs and a - segs[-1][1] <= MERGE_GAP_S:
+        if segs and a - segs[-1][1] <= merge_gap:
             segs[-1][1] = max(segs[-1][1], b)
         else:
             segs.append([a, b])
     return [(a, b) for a, b in segs]
 
 
-def duck_expression(segs: list[tuple[float, float]], speech_gain_db: float, pause_gain_db: float) -> str:
-    """ffmpeg volume expression: pause gain, ramping to speech gain inside each speech segment."""
+def _window(a: float, b: float) -> str:
+    """1 inside [a, b], linear RAMP_S ramps outside, 0 elsewhere."""
+    return f"clip(min((t-{a - RAMP_S:.3f})/{RAMP_S},({b + RAMP_S:.3f}-t)/{RAMP_S}),0,1)"
+
+
+def duck_expression(segs: list[tuple[float, float]], speech_db: float, pause_db: float, outer_db: float) -> str:
+    """ffmpeg volume expression: outer gain -> pause gain across the narration -> speech gain in each segment."""
     if not segs:
-        return f"{10 ** (pause_gain_db / 20):.6f}"
-    r = RAMP_S
-    # w_i(t) = 1 inside [a, b], linear ramps of length r outside, 0 elsewhere; duck = max_i w_i
-    ws = [f"clip(min((t-{a - r:.3f})/{r},({b + r:.3f}-t)/{r}),0,1)" for a, b in segs]
-    duck = ws[0]
-    for w in ws[1:]:
-        duck = f"max({duck},{w})"
-    return f"pow(10,({pause_gain_db:.2f}+({speech_gain_db - pause_gain_db:.2f})*{duck})/20)"
+        return f"{10 ** (outer_db / 20):.6f}"
+    duck = _window(*segs[0])
+    for s in segs[1:]:
+        duck = f"max({duck},{_window(*s)})"
+    whole = _window(segs[0][0], segs[-1][1])
+    return f"pow(10,({outer_db:.2f}+({pause_db - outer_db:.2f})*{whole}+({speech_db - pause_db:.2f})*{duck})/20)"
 
 
-def build_premix(manifest: dict, out_wav: Path) -> dict:
+def duration_s(path: Path) -> float:
+    """Decoded length (also proves the file is readable audio)."""
+    p = _ff(["-i", str(path), "-map", "0:a:0", "-f", "null", "-"])
+    h, m, s = re.search(r"Duration: (\d+):(\d+):([\d.]+)", p.stderr).groups()
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def loop_graph(first_input: int, length: float, total: float, fmt: str) -> tuple[int, list[str]]:
+    """Filter chains that loop a `length`-second clip over `total` seconds with equal-power crossfades,
+    ending in [loop]. Uses only volume/adelay/amix: the bundled FFmpeg has no afade/acrossfade."""
+    xf = min(XFADE_S, length / 4)
+    step = length - xf
+    n = max(1, math.ceil((total - xf) / step))
+    chains = []
+    for i in range(n):
+        fade_in = f"sin(PI/2*clip(t/{xf:.3f},0,1))" if i else "1"
+        fade_out = f"sin(PI/2*clip(({length:.3f}-t)/{xf:.3f},0,1))" if i < n - 1 else "1"
+        chains.append(f"[{first_input + i}:a]{fmt},atrim=0:{length:.3f},asetpts=PTS-STARTPTS,"
+                      f"volume='{fade_in}*{fade_out}':eval=frame,adelay={round(i * step * 1000)}:all=1[l{i}]")
+    chains.append("".join(f"[l{i}]" for i in range(n)) + f"amix=inputs={n}:normalize=0:duration=longest[loop]")
+    return n, chains
+
+
+def pick_music(manifest: dict) -> tuple[str, Path, float, float, dict | None]:
+    """(kind, file, LUFS, length, song info). Falls back to the generic bed if the song is unusable."""
+    from subject_song import enabled
+
+    song = manifest["audio"].get("subject_song")
+    if song and enabled():
+        path = BUILD / Path(song["file"]).name
+        try:
+            length, lufs = duration_s(path), float(loudness(path)["input_i"])
+            if length < 10 or not math.isfinite(lufs) or lufs < -45:
+                raise ValueError(f"unusable preview ({length:.1f}s, {lufs} LUFS)")
+            return "song", path, lufs, length, song
+        except Exception as e:  # noqa: BLE001 - a bad preview must never cost us the video
+            print(f"  [song] falling back to generic music: {type(e).__name__}: {str(e)[-160:]}", flush=True)
+    bgm = ROOT / (manifest["audio"].get("bgm") or "assets/bgm/ambient_pad.mp3")
+    return "bgm", bgm, float(loudness(bgm)["input_i"]), 0.0, None
+
+
+def build_premix(manifest: dict, out_wav: Path, stems: bool = False) -> dict:
+    """`stems=True` writes only the ducked music (used to measure the real duck depth)."""
     fps = manifest["fps"]
     total_frames = manifest.get("duration_frames") or max(s["start_frame"] + s["duration_frames"] for s in manifest["scenes"])
     T = total_frames / fps
     vo = ROOT / manifest["audio"]["voiceover"]
-    bgm = ROOT / (manifest["audio"].get("bgm") or "assets/bgm/ambient_pad.mp3")
     cues = [c for c in manifest.get("sfx_cues", []) if (ROOT / c["file"]).exists()]
 
-    # relative levels from measured loudness, so "-18 dB under the voice" is exact for any BGM file
+    # relative levels from measured loudness, so the duck depth is exact for any music file
+    kind, music, music_lufs, length, song = pick_music(manifest)
+    lv = LEVELS[kind]
     vo_lufs = float(loudness(vo)["input_i"])
-    bgm_lufs = float(loudness(bgm)["input_i"])
-    speech_gain = (vo_lufs + DUCK_LU) - bgm_lufs
-    pause_gain = (vo_lufs + BED_LU) - bgm_lufs
-    segs = speech_segments(manifest)
-
-    inputs = ["-i", str(vo), "-stream_loop", "-1", "-i", str(bgm)]
-    for c in cues:
-        inputs += ["-i", str(ROOT / c["file"])]
+    gain = {k: (vo_lufs + lv[k]) - music_lufs for k in ("speech", "pause", "outer")}
+    segs = speech_segments(manifest, lv["merge"])
+    envelope = duck_expression(segs, gain["speech"], gain["pause"], gain["outer"])
 
     fmt = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
-    g = [
-        f"[0:a]{fmt},apad,atrim=0:{T:.3f}[vo]",
-        f"[1:a]{fmt},atrim=0:{T:.3f},volume='{duck_expression(segs, speech_gain, pause_gain)}':eval=frame[bgm]",
-    ]
+    g = [f"[0:a]{fmt},apad,atrim=0:{T:.3f}[vo]"]
+    inputs = ["-i", str(vo)]
+    if kind == "song":
+        n, chains = loop_graph(1, length, T, fmt)
+        inputs += ["-i", str(music)] * n
+        g += chains
+        envelope += f"*clip(({T:.3f}-t)/{SONG_FADE_OUT_S},0,1)"
+        g.append(f"[loop]atrim=0:{T:.3f},volume='{envelope}':eval=frame[bgm]")
+    else:
+        n = 1
+        inputs += ["-stream_loop", "-1", "-i", str(music)]
+        g.append(f"[1:a]{fmt},atrim=0:{T:.3f},volume='{envelope}':eval=frame[bgm]")
     labels = ["[vo]", "[bgm]"]
     for i, c in enumerate(cues):
+        inputs += ["-i", str(ROOT / c["file"])]
         ms = round(c["frame"] / fps * 1000)
-        g.append(f"[{i + 2}:a]{fmt},adelay={ms}:all=1,volume={c['gain_db']}dB[s{i}]")
+        g.append(f"[{i + 1 + n}:a]{fmt},adelay={ms}:all=1,volume={c['gain_db']}dB[s{i}]")
         labels.append(f"[s{i}]")
+    if stems:
+        g, labels = [x for x in g if not re.search(r"\[(vo|s\d+)\]$", x)], ["[bgm]"]
     g.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=first,atrim=0:{T:.3f}[mix]")
 
     _ff([*inputs, "-filter_complex", ";".join(g), "-map", "[mix]", "-ar", "48000", "-c:a", "pcm_s24le", "-y", str(out_wav)])
-    return {"T": T, "voice_lufs": round(vo_lufs, 1), "bgm_speech_lu": DUCK_LU, "bgm_pause_lu": BED_LU, "speech_segments": len(segs)}
+    return {"T": T, "voice_lufs": round(vo_lufs, 1), "music": kind,
+            "song": f"{song['title']} - {song['artist']}" if song else None,
+            "music_speech_lu": lv["speech"], "music_pause_lu": lv["pause"], "music_outer_lu": lv["outer"],
+            "loops": n, "speech_segments": len(segs)}
 
 
 def master(manifest_path: Path = BUILD / "final_manifest.json", video: Path = BUILD / "raw_video.mp4", out: Path = BUILD / "final_short.mp4") -> dict:

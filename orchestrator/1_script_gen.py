@@ -97,6 +97,8 @@ class NewProp(BaseModel):
 class StoryboardOut(BaseModel):
     title: str = Field(description="Hook header word(s) in CAPS, e.g. 'CREEP'")
     title_accent: str = Field(description="Short handwritten accent, e.g. 'explained'")
+    song_title: Optional[str] = Field(None, description="Exact title of the ONE song this story is about; null if it isn't about one song")
+    song_artist: Optional[str] = Field(None, description="Artist of the recording the story is about (the original, not a cover, unless the cover IS the story)")
     scenes: list[SceneOut]
     new_props: list[NewProp] = Field(default_factory=list)
 
@@ -336,6 +338,7 @@ def to_storyboard(sb: StoryboardOut, topic: str, model: str) -> dict:
         "word_count": sum(words_in(s["narration"]) for s in scenes),
         "scenes": scenes,
         "new_props": [p.model_dump() for p in sb.new_props],
+        "song": {"title": sb.song_title, "artist": sb.song_artist} if sb.song_title and sb.song_artist else None,
     }
 
 

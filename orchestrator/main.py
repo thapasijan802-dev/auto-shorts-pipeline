@@ -108,8 +108,10 @@ def run_assets() -> dict:
 
 
 def run_manifest() -> dict:
-    m = json.loads(stage(4).compile_manifest(SB, WORDS, MANIFEST).read_text("utf-8"))
-    return {"scenes": len(m["scenes"]), "frames": m["duration_frames"], "sfx_cues": len(m["sfx_cues"])}
+    song = importlib.import_module("subject_song").fetch_for(json.loads(SB.read_text("utf-8")), BUILD, log)
+    m = json.loads(stage(4).compile_manifest(SB, WORDS, MANIFEST, song).read_text("utf-8"))
+    return {"scenes": len(m["scenes"]), "frames": m["duration_frames"], "sfx_cues": len(m["sfx_cues"]),
+            "song": f"{song['title']} - {song['artist']} ({song['source']})" if song else None}
 
 
 def run_render() -> dict:

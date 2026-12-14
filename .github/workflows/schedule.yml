@@ -43,6 +43,8 @@ jobs:
       # (runner.temp isn't available in job-level env, only github.* is)
       STATE_DIR: ${{ github.workspace }}/state
       STAGES_TIMEOUT_S: "420"
+      # 30 s store preview of the story's song as background music; set the repo VARIABLE to "false" to turn it off
+      USE_SUBJECT_SONG: ${{ vars.USE_SUBJECT_SONG || 'true' }}
       TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
       PYTHONUNBUFFERED: "1"
