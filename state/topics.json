@@ -21,9 +21,10 @@
    "topic": "The day Dolly Parton turned down Elvis Presley and saved her fortune",
    "subject": "Dolly Parton - I Will Always Love You",
    "source": "auto",
-   "status": "queued",
+   "status": "running",
    "added": 1797220062,
-   "attempts": 0
+   "attempts": 1,
+   "started": 1797220746
   },
   {
    "id": "40ac5e2d",
