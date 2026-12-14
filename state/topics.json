@@ -21,10 +21,11 @@
    "topic": "The day Dolly Parton turned down Elvis Presley and saved her fortune",
    "subject": "Dolly Parton - I Will Always Love You",
    "source": "auto",
-   "status": "running",
+   "status": "queued",
    "added": 1797220062,
    "attempts": 1,
-   "started": 1797220746
+   "started": 1797220746,
+   "error": "urn check_claims(build_claims(sb), topic, queries, log)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/auto-shorts-pipeline/auto-shorts-pipeline/orchestrator/1_script_gen.py\", line 484, in check_claims\n    context, sources = wiki_context([*(queries or []), topic])\n                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/runner/work/auto-shorts-pipeline/auto-shorts-pipeline/orchestrator/1_script_gen.py\", line 447, in wiki_context\n    if h[\"title\"] not in titles:\n       ~^^^^^^^^^\nTypeError: string indices must be integers, not 'str'\n"
   },
   {
    "id": "40ac5e2d",
