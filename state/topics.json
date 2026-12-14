@@ -7,9 +7,10 @@
    "topic": "The iconic guitar riff that Slash tried to ruin because he hated it",
    "subject": "Guns N' Roses - Sweet Child O' Mine",
    "source": "auto",
-   "status": "queued",
+   "status": "running",
    "added": 1797220062,
-   "attempts": 0
+   "attempts": 1,
+   "started": 1797220065
   },
   {
    "id": "782f41f1",
