@@ -51,9 +51,10 @@
    "topic": "The record executive who made the worst mistake in music history rejecting a Liverpool band",
    "subject": "The Beatles - Decca Records Audition",
    "source": "auto",
-   "status": "queued",
+   "status": "running",
    "added": 1797220062,
-   "attempts": 0
+   "attempts": 1,
+   "started": 1797320347
   },
   {
    "id": "47825376",
