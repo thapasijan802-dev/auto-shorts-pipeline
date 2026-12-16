@@ -77,6 +77,60 @@
    "status": "queued",
    "added": 1797220062,
    "attempts": 0
+  },
+  {
+   "id": "43dd124d",
+   "topic": "Prince offered his greatest masterpiece to Stevie Nicks, but she turned it down because it terrified her.",
+   "subject": "Prince - Purple Rain",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797396302,
+   "attempts": 0
+  },
+  {
+   "id": "b2b18a5d",
+   "topic": "The secret origin of Rickrolling: the world's biggest pop star was just the studio's tea boy weeks before his hit.",
+   "subject": "Rick Astley - Never Gonna Give You Up",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797396302,
+   "attempts": 0
+  },
+  {
+   "id": "4f73b729",
+   "topic": "The most iconic whistle in music history was only recorded because the singer forgot his own lyrics.",
+   "subject": "Otis Redding - (Sittin' On) The Dock of the Bay",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797396302,
+   "attempts": 0
+  },
+  {
+   "id": "3b4e3c59",
+   "topic": "Millions of couples use this as their wedding song, completely unaware it is about a vengeful stalker.",
+   "subject": "The Police - Every Breath You Take",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797396302,
+   "attempts": 0
+  },
+  {
+   "id": "5e624704",
+   "topic": "An anti-capitalist anarchist band spent 15 years fighting the system before accidentally writing a global drinking hit.",
+   "subject": "Chumbawamba - Tubthumping",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797396302,
+   "attempts": 0
+  },
+  {
+   "id": "26e1d194",
+   "topic": "A hip-hop group was forced to cover a rock song they hated, accidentally inventing rap-rock and saving a legendary band.",
+   "subject": "Run-DMC & Aerosmith - Walk This Way",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797396302,
+   "attempts": 0
   }
  ],
  "fired": {},
