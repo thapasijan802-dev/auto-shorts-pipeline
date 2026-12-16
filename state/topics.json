@@ -65,10 +65,14 @@
    "topic": "The guitar legend who secretly recorded a historic solo for free without telling his band",
    "subject": "Michael Jackson & Eddie Van Halen - Beat It",
    "source": "auto",
-   "status": "running",
+   "status": "dispatched",
    "added": 1797220062,
    "attempts": 1,
-   "started": 1797396303
+   "started": 1797396303,
+   "finished": 1797396564,
+   "job": "job-20261216-044918-1t01",
+   "needs_review": true,
+   "voice_s": 55.0
   },
   {
    "id": "bf45d3e3",
