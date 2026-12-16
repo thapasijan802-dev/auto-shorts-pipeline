@@ -79,10 +79,14 @@
    "topic": "The ultimate punk rebellion anthem that was actually named after a deodorant stick",
    "subject": "Nirvana - Smells Like Teen Spirit",
    "source": "auto",
-   "status": "running",
+   "status": "dispatched",
    "added": 1797220062,
    "attempts": 1,
-   "started": 1797450905
+   "started": 1797450905,
+   "finished": 1797451174,
+   "job": "job-20261216-195927-sguv",
+   "needs_review": true,
+   "voice_s": 59.5
   },
   {
    "id": "43dd124d",
