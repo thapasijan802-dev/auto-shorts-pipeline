@@ -93,9 +93,10 @@
    "topic": "Prince offered his greatest masterpiece to Stevie Nicks, but she turned it down because it terrified her.",
    "subject": "Prince - Purple Rain",
    "source": "auto",
-   "status": "queued",
+   "status": "running",
    "added": 1797396302,
-   "attempts": 0
+   "attempts": 1,
+   "started": 1797495850
   },
   {
    "id": "b2b18a5d",
