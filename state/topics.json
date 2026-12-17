@@ -121,10 +121,14 @@
    "topic": "The most iconic whistle in music history was only recorded because the singer forgot his own lyrics.",
    "subject": "Otis Redding - (Sittin' On) The Dock of the Bay",
    "source": "auto",
-   "status": "running",
+   "status": "dispatched",
    "added": 1797396302,
    "attempts": 1,
-   "started": 1797544839
+   "started": 1797544839,
+   "finished": 1797545146,
+   "job": "job-20261217-220540-2gcn",
+   "needs_review": true,
+   "voice_s": 57.1
   },
   {
    "id": "3b4e3c59",
