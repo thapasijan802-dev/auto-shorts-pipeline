@@ -107,10 +107,14 @@
    "topic": "The secret origin of Rickrolling: the world's biggest pop star was just the studio's tea boy weeks before his hit.",
    "subject": "Rick Astley - Never Gonna Give You Up",
    "source": "auto",
-   "status": "running",
+   "status": "dispatched",
    "added": 1797396302,
    "attempts": 1,
-   "started": 1797525066
+   "started": 1797525066,
+   "finished": 1797525323,
+   "job": "job-20261217-163517-yivb",
+   "needs_review": true,
+   "voice_s": 52.0
   },
   {
    "id": "4f73b729",
