@@ -163,10 +163,11 @@
    "topic": "A hip-hop group was forced to cover a rock song they hated, accidentally inventing rap-rock and saving a legendary band.",
    "subject": "Run-DMC & Aerosmith - Walk This Way",
    "source": "auto",
-   "status": "running",
+   "status": "queued",
    "added": 1797396302,
    "attempts": 1,
-   "started": 1797630939
+   "started": 1797630939,
+   "error": "-shorts-pipeline/orchestrator/2_audio_align.py\", line 105, in _phrase\n    raise RuntimeError(f\"edge-tts failed after 3 attempts: {type(last_err).__name__}: {last_err}\")\nRuntimeError: edge-tts failed after 3 attempts: ConnectionClosedBeforeAudio: The service closed the connection before sending any audio (close code 1006, received: turn.start, response). This is usually a temporary problem with the voice on the service side, or rate limiting or blocking of your IP address; try again later, or use a different voice or network. See https://github.com/rany2/edge-tts/blob/master/TROUBLESHOOTING.md\n"
   },
   {
    "id": "c69149ed",
