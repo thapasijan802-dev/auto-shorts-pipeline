@@ -161,6 +161,60 @@
    "status": "queued",
    "added": 1797396302,
    "attempts": 0
+  },
+  {
+   "id": "c69149ed",
+   "topic": "The Accidental Masterpiece That Was Built on a Tape Operator's Mistake",
+   "subject": "Led Zeppelin - Whole Lotta Love",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797610542,
+   "attempts": 0
+  },
+  {
+   "id": "5ba795f6",
+   "topic": "How a Rejected TV Theme Song Became a Billboard Number One Smash",
+   "subject": "The Rembrandts - I'll Be There for You",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797610542,
+   "attempts": 0
+  },
+  {
+   "id": "6b16154d",
+   "topic": "The Billion-Dollar Track That Was Written in Just Ten Minutes Out of Pure Spite",
+   "subject": "Carly Simon - You're So Vain",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797610542,
+   "attempts": 0
+  },
+  {
+   "id": "5609aa08",
+   "topic": "The Record Label Exec Who Demanded They Scrap the Album's Biggest Hit",
+   "subject": "Fleetwood Mac - Go Your Own Way",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797610542,
+   "attempts": 0
+  },
+  {
+   "id": "b8774eec",
+   "topic": "The Secret Demo That Was Stolen from the Trash and Turned into a Global Anthem",
+   "subject": "The Killers - Mr. Brightside",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797610542,
+   "attempts": 0
+  },
+  {
+   "id": "b03a3a8d",
+   "topic": "The Garage Band That Accidentally Recorded a Masterpiece While Testing Microphones",
+   "subject": "Kings of Leon - Sex on Fire",
+   "source": "auto",
+   "status": "queued",
+   "added": 1797610542,
+   "attempts": 0
   }
  ],
  "fired": {},
