@@ -135,10 +135,14 @@
    "topic": "Millions of couples use this as their wedding song, completely unaware it is about a vengeful stalker.",
    "subject": "The Police - Every Breath You Take",
    "source": "auto",
-   "status": "running",
+   "status": "dispatched",
    "added": 1797396302,
    "attempts": 1,
-   "started": 1797581432
+   "started": 1797581432,
+   "finished": 1797581736,
+   "job": "job-20261218-081530-1q90",
+   "needs_review": true,
+   "voice_s": 57.1
   },
   {
    "id": "5e624704",
