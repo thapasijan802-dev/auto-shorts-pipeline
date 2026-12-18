@@ -149,9 +149,10 @@
    "topic": "An anti-capitalist anarchist band spent 15 years fighting the system before accidentally writing a global drinking hit.",
    "subject": "Chumbawamba - Tubthumping",
    "source": "auto",
-   "status": "queued",
+   "status": "running",
    "added": 1797396302,
-   "attempts": 0
+   "attempts": 1,
+   "started": 1797610544
   },
   {
    "id": "26e1d194",
