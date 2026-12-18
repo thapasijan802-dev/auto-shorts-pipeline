@@ -163,9 +163,10 @@
    "topic": "A hip-hop group was forced to cover a rock song they hated, accidentally inventing rap-rock and saving a legendary band.",
    "subject": "Run-DMC & Aerosmith - Walk This Way",
    "source": "auto",
-   "status": "queued",
+   "status": "running",
    "added": 1797396302,
-   "attempts": 0
+   "attempts": 1,
+   "started": 1797630939
   },
   {
    "id": "c69149ed",
