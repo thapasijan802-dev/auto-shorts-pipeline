@@ -63,9 +63,48 @@ rejected; with no exact match the generic bed is used. The Telegram caption says
 - **Rights:** previews are copyrighted and these APIs don't license them for use in videos. A posted video may be
   claimed, muted or taken down. For posting, adding the song from the platform's own music library is safer.
 
+## Dual-Format QA & Direct YouTube Publishing Secrets
+
+Add these GitHub Actions secrets in Settings → Secrets and variables → Actions:
+
+| Secret | Value |
+|---|---|
+| `YOUTUBE_CLIENT_ID` | OAuth 2.0 Desktop client ID from Google Cloud Console |
+| `YOUTUBE_CLIENT_SECRET` | OAuth 2.0 client secret |
+| `YOUTUBE_REFRESH_TOKEN` | Refresh token generated once locally with YouTube Data API v3 upload scope |
+| `GEMINI_API_KEY` | Gemini API key for multimodal QA review (falls back to `GEMINI_API_KEYS`) |
+| `DISCORD_WEBHOOK_URL` | **optional.** Webhook URL for QA escalation notifications |
+
+### Local Dry-Run Testing
+```bash
+# QA Agent (deterministic ffprobe/ffmpeg checks only, skips Gemini API)
+python orchestrator/5_qa_agent.py --video build/final_long.mp4 --format long --dry-run
+
+# YouTube Publisher (prints sanitized payload without uploading)
+python orchestrator/7_youtube_publish.py --video build/final_long.mp4 --metadata build/metadata.json --format long --dry-run
+```
+
 ## Optional: a VPS instead of the schedule workflow
 `python orchestrator/main.py --mode control --serve` runs the same queue as a persistent process with an
 in-process scheduler (`SCHEDULE_TIMES`, `SCHEDULE_TZ`) and Telegram commands (/status /queue /add /short /now
 /skip /history /pause /resume). It needs `GITHUB_TOKEN` (fine-grained PAT, Contents: Read and write) and
 `GITHUB_REPO` as environment variables plus the secrets above. Disable `schedule.yml` if you use it, so the two
 don't both run. Install with `pip install -r orchestrator/requirements-control.txt`.
+
+## Auto-post (dashboard)
+Each channel has an **Auto-post** tab. Pick, separately for Shorts and long videos:
+- **Days per week** (1–7; the days are spread out automatically, or click the day buttons yourself)
+- **Posts per day** (1–6) and the exact times, in the channel's timezone (default Asia/Kathmandu)
+
+The dashboard checks every 30 s. At *post time minus "start rendering before"* it takes the next queued topic,
+renders it (`orchestrator/autopost.py` → `main.py --format short|long`) and uploads it with that channel's
+YouTube credentials. If the render finished early the upload is private with `publishAt`, so YouTube makes it
+public at the exact slot time; if it finished late it is posted at once. Scripts flagged NEEDS REVIEW are uploaded
+private (switch off "hold flagged" to change that). A slot is skipped (shown in History) when the queue is empty,
+the channel has no refresh token, or the server was down for more than 30 min past the slot.
+`AUTOPOST_DRY_RUN=1` renders without uploading.
+
+## LumReels engine
+LumReels is driven through its real CLI: `node cli.mjs make --template <id> --content <file> --ratio 9:16 --json`
+in `LUMREELS_DIR` (there is no `bin/lumreels.js`). If LumReels is missing or fails, the job falls back to the
+built-in Remotion renderer instead of failing (`ENGINE_STRICT=1` disables the fallback).
