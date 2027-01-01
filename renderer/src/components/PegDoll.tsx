@@ -45,13 +45,24 @@ const PROP_MOUNTS: Record<string, { attach: "body" | "floor"; position: [number,
 };
 const DEFAULT_MOUNT = { attach: "floor" as const, position: [0.95, 0, 0.3] as [number, number, number] };
 
-export const PegDoll: React.FC<{ character: Character; position?: [number, number, number] }> = ({
+export const PegDoll: React.FC<{
+  character: Character;
+  position?: [number, number, number];
+  energy?: number;
+  actionOverride?: string | null;
+  emotionOverride?: Character["emotion"] | null;
+}> = ({
   character,
   position = [0, 0, 0],
+  energy = 0.5,
+  actionOverride,
+  emotionOverride,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const pose = poseFor(character.action, frame, fps);
+  const activeAction = (actionOverride ?? character.action) as Parameters<typeof poseFor>[0];
+  const activeEmotion = emotionOverride ?? character.emotion;
+  const pose = poseFor(activeAction, frame, fps, energy);
   const pop = entrance(frame, fps, 0, 16);
   const scale = 0.9 + 0.1 * pop;
 
@@ -87,7 +98,7 @@ export const PegDoll: React.FC<{ character: Character; position?: [number, numbe
           <group position={[0, RIG.headOffset, 0]}>
             <GlbPart name="head" slots={slots} />
             <GlbPart name={hair} slots={slots} />
-            <FaceDecal emotion={character.emotion} headRadius={RIG.headRadius} />
+            <FaceDecal emotion={activeEmotion} headRadius={RIG.headRadius} />
           </group>
         </group>
       </group>

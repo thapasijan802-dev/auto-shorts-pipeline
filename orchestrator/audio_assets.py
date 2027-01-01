@@ -69,6 +69,37 @@ def make_bgm(out: Path, seconds: int = 64) -> None:
     _run([*args, "-filter_complex", graph, "-ar", "48000", "-b:a", "160k", str(out)])
 
 
+def resolve_sfx_cues(cues: list[dict], max_simultaneous: int = 2, seed: int = 42) -> list[dict]:
+    """
+    Contextual SFX resolver:
+      - maps cue names/files to assets/sfx/*.wav
+      - applies deterministic slight pitch/volume randomization (±5-10%) so repeats don't sound robotic
+      - caps simultaneous SFX within a 150ms window so they never muddy the voiceover
+    """
+    import random
+
+    rng = random.Random(seed)
+    resolved: list[dict] = []
+    # sort by frame/timestamp
+    ordered = sorted(cues, key=lambda c: c.get("frame", 0))
+    for cue in ordered:
+        f = cue.get("file") or f"assets/sfx/{cue.get('name', 'pop')}.wav"
+        if not (ROOT / f).exists():
+            continue
+        frame = int(cue.get("frame", 0))
+        # cap simultaneous cues within ~5 frames (~160ms at 30fps)
+        nearby = sum(1 for r in resolved if abs(r["frame"] - frame) <= 5)
+        if nearby >= max_simultaneous:
+            continue
+        vol_jitter = rng.uniform(0.9, 1.1)
+        pitch_jitter = rng.uniform(0.95, 1.05)
+        base_gain = float(cue.get("gain_db", -12.0))
+        # convert ±10% linear jitter to dB (~±0.9 dB)
+        gain_db = round(base_gain + (vol_jitter - 1.0) * 9.0, 2)
+        resolved.append({**cue, "file": f, "frame": frame, "gain_db": gain_db, "pitch": round(pitch_jitter, 3)})
+    return resolved
+
+
 def ensure_placeholder_audio(bgm_rel: str = "assets/bgm/ambient_pad.mp3") -> list[str]:
     """Create any missing BGM/SFX placeholders. Returns the files created."""
     created = []

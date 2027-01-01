@@ -105,11 +105,136 @@ def _phrase(text: str, voice: str, rate: str) -> tuple[bytes, list[dict]]:
     raise RuntimeError(f"edge-tts failed after 3 attempts: {type(last_err).__name__}: {last_err}")
 
 
-def generate_audio(script_text: str, out_dir: Path = BUILD, voice: str | None = None, rate: str | None = None) -> tuple[Path, Path]:
+def _generate_kokoro_via_lumreels(script_text: str, out_dir: Path, voice: str) -> tuple[Path, Path] | None:
+    """Optional local Kokoro TTS via LumReels REST/CLI when TTS_PROVIDER=kokoro. Returns None on fallback."""
+    import urllib.request
+
+    lum_url = os.environ.get("LUMREELS_URL", "http://127.0.0.1:3456").rstrip("/")
+    mp3 = out_dir / "voiceover.mp3"
+    words_path = out_dir / "words.json"
+    clean_text = _CUE.sub(" ", script_text).strip()
+    payload = json.dumps({"text": clean_text, "provider": "kokoro", "voice": voice}).encode("utf-8")
+    req = urllib.request.Request(f"{lum_url}/api/tts", data=payload, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read())
+        audio_file = Path(data.get("audio_path", ""))
+        if audio_file.exists():
+            mp3.write_bytes(audio_file.read_bytes())
+            words = data.get("words") or []
+            dur_ms = data.get("duration_ms") or (words[-1]["end_ms"] if words else 0)
+            words_path.write_text(json.dumps({"voice": voice, "provider": "kokoro", "duration_ms": dur_ms, "words": words}, indent=1), "utf-8")
+            return mp3, words_path
+    except Exception as e:  # noqa: BLE001 - fall back cleanly to edge-tts
+        print(f"  [tts] kokoro unavailable ({type(e).__name__}); falling back to edge-tts", flush=True)
+    return None
+
+
+def _generate_chatterbox_subprocess(
+    scenes: list[dict],
+    out_dir: Path,
+    ref_wav: str | None = None,
+) -> tuple[Path, Path] | None:
+    """
+    Optional Shorts-only Chatterbox TTS in a short-lived subprocess so PyTorch frees
+    all RAM before Remotion launches Chromium. Falls back to edge-tts if unavailable.
+    """
+    import importlib.util
+    import subprocess
+    import sys
+
+    if importlib.util.find_spec("chatterbox") is None:
+        print("  [tts] chatterbox-tts not installed; falling back to edge-tts", flush=True)
+        return None
+
+    mp3 = out_dir / "voiceover.mp3"
+    words_path = out_dir / "words.json"
+    scenes_json = out_dir / "_chatterbox_scenes.json"
+    scenes_json.write_text(json.dumps(scenes, ensure_ascii=False), "utf-8")
+
+    worker_code = """
+import json, os, sys, wave, struct, subprocess
+from pathlib import Path
+from chatterbox.tts import ChatterboxTTS
+import torch
+
+scenes = json.loads(Path(sys.argv[1]).read_text("utf-8"))
+out_mp3 = Path(sys.argv[2])
+out_words = Path(sys.argv[3])
+ref_wav = sys.argv[4] or None
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+model = ChatterboxTTS.from_pretrained(device=device)
+sr = model.sr
+pcm_chunks = []
+words = []
+cursor_ms = 0.0
+
+for sc in scenes:
+    text = (sc.get("narration") or sc.get("speech") or "").strip()
+    if not text:
+        continue
+    energy = float(sc.get("energy", 0.5))
+    exaggeration = round(0.25 + 0.65 * max(0.0, min(1.0, energy)), 2)
+    kwargs = {"exaggeration": exaggeration}
+    if ref_wav and Path(ref_wav).exists():
+        kwargs["audio_prompt_path"] = ref_wav
+    wav = model.generate(text, **kwargs).squeeze().cpu().numpy()
+    dur_ms = (len(wav) / sr) * 1000.0
+    toks = text.split()
+    step = dur_ms / max(1, len(toks))
+    for i, tok in enumerate(toks):
+        words.append({"word": tok, "start_ms": round(cursor_ms + i * step), "end_ms": round(cursor_ms + (i + 1) * step)})
+    cursor_ms += dur_ms
+    pcm_chunks.append((wav * 32767.0).clip(-32768, 32767).astype("int16").tobytes())
+
+raw_wav = out_mp3.with_suffix(".cb.wav")
+with wave.open(str(raw_wav), "wb") as wf:
+    wf.setnchannels(1)
+    wf.setsampwidth(2)
+    wf.setframerate(sr)
+    wf.writeframes(b"".join(pcm_chunks))
+
+subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(raw_wav), "-ar", "48000", "-b:a", "192k", str(out_mp3)], check=True)
+raw_wav.unlink(missing_ok=True)
+out_words.write_text(json.dumps({"voice": "chatterbox", "provider": "chatterbox", "duration_ms": round(cursor_ms), "words": words}, indent=1), "utf-8")
+"""
+    try:
+        subprocess.run(
+            [sys.executable, "-c", worker_code, str(scenes_json), str(mp3), str(words_path), ref_wav or ""],
+            check=True,
+            timeout=300,
+        )
+        return mp3, words_path
+    except Exception as e:  # noqa: BLE001
+        print(f"  [tts] chatterbox subprocess failed ({type(e).__name__}); falling back to edge-tts", flush=True)
+        return None
+    finally:
+        scenes_json.unlink(missing_ok=True)
+
+
+def generate_audio(
+    script_text: str,
+    out_dir: Path = BUILD,
+    voice: str | None = None,
+    rate: str | None = None,
+    scenes: list[dict] | None = None,
+    fmt: str = "short",
+) -> tuple[Path, Path]:
     """Synthesize `script_text` (may contain [beat]/[pause] cues); return (voiceover.mp3, words.json)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     voice = voice or os.environ.get("TTS_VOICE", DEFAULT_VOICE)
     rate = rate or os.environ.get("TTS_RATE", DEFAULT_RATE)
+    provider = os.environ.get("TTS_PROVIDER", "edge").strip().lower()
+    if provider == "chatterbox" and fmt == "short":
+        cb_scenes = scenes or [{"narration": _CUE.sub(" ", script_text).strip(), "energy": 0.6}]
+        cb_res = _generate_chatterbox_subprocess(cb_scenes, out_dir, os.environ.get("CHATTERBOX_REF_WAV"))
+        if cb_res is not None:
+            return cb_res
+    if provider == "kokoro":
+        kokoro_res = _generate_kokoro_via_lumreels(script_text, out_dir, voice)
+        if kokoro_res is not None:
+            return kokoro_res
     mp3, words_path = out_dir / "voiceover.mp3", out_dir / "words.json"
     phrases = split_cues(script_text)
     rates = phrase_rates(phrases, rate)
@@ -145,9 +270,10 @@ def main() -> int:
     if src.suffix == ".json":
         sb = json.loads(src.read_text("utf-8"))
         text = " ".join((s.get("speech") or s["narration"]).strip() for s in sb["scenes"])
+        mp3, words = generate_audio(text, scenes=sb.get("scenes"), fmt=sb.get("format", "short"))
     else:
         text = src.read_text("utf-8")
-    mp3, words = generate_audio(text)
+        mp3, words = generate_audio(text)
     data = json.loads(words.read_text("utf-8"))
     print(f"{mp3}  {len(data['words'])} words  {data['duration_ms'] / 1000:.1f}s")
     return 0

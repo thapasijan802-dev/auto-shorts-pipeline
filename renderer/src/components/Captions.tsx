@@ -47,9 +47,11 @@ export const Captions: React.FC<{
   captions: Caption[];
   /** [start, end) frame ranges where spoken captions are suppressed (e.g. the Polaroid already shows the line) */
   hidden?: Array<[number, number]>;
-}> = ({ captions, hidden = [] }) => {
+  aspect?: "portrait" | "landscape";
+}> = ({ captions, hidden = [], aspect = "portrait" }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isLand = aspect === "landscape";
   const chunks = useMemo(() => chunkCaptions(captions), [captions]);
   const active = chunks.find((c) => frame >= c.start && frame < c.end);
   if (!active || hidden.some(([a, b]) => frame >= a && frame < b)) return null;
@@ -63,20 +65,18 @@ export const Captions: React.FC<{
       <div
         style={{
           position: "absolute",
-          top: 1290,
-          left: 70,
-          right: 70,
+          ...(isLand ? { bottom: 88, left: 160, right: 160 } : { top: 1290, left: 70, right: 70 }),
           textAlign: "center",
           fontFamily: MONTSERRAT,
           fontWeight: 800,
-          fontSize: active.text.length > 18 ? 76 : 88,
+          fontSize: isLand ? (active.text.length > 22 ? 50 : 60) : (active.text.length > 18 ? 76 : 88),
           lineHeight: 1.1,
           color: COLORS.white,
           transform: `scale(${scale})`,
           opacity: interpolate(pop, [0, 0.4], [0, 1], { extrapolateRight: "clamp" }),
           // Black outline painted *behind* the fill (paint-order), so the glyphs keep their weight,
           // plus a drop shadow. Stays readable over the cream setlist/chart cards.
-          WebkitTextStroke: "10px #000",
+          WebkitTextStroke: isLand ? "8px #000" : "10px #000",
           paintOrder: "stroke fill",
           textShadow: "0 6px 0 rgba(0,0,0,0.9), 0 10px 28px rgba(0,0,0,0.55)",
         }}

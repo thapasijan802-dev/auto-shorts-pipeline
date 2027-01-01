@@ -48,11 +48,29 @@ Beat = Literal["hook", "setup", "conflict", "breakout", "irony_cta"]
 Emotion = Literal["neutral", "melancholy", "angry", "singing", "happy"]
 Action = Literal["idle", "nod", "sway", "strum_slow", "strum_fast", "sing"]
 Environment = Literal["dim_studio", "dark_stage", "doorway"]
-CameraPreset = Literal["static", "slow_push_in", "pull_back_crane"]
+CameraPreset = Literal[
+    "static", "slow_push_in", "pull_back_crane",
+    "wide_establish", "push_in", "orbit_slow", "dutch_dramatic",
+    "closeup_react", "pan_to_insert", "static_calm",
+]
+CharacterAction = Literal[
+    "idle_talk", "excited_bounce", "strum_guitar",
+    "head_nod", "dramatic_lean", "shrug", "wave",
+]
+InsertType = Literal["none", "chart", "tally", "setlist", "polaroid"]
+LightingMood = Literal["warm_stage", "cool_moody", "high_contrast", "golden_hour", "spotlight"]
+SfxName = Literal["chalk_ticks", "counter_ticks", "ding", "marker_scribble", "paper_slide", "pop", "shutter"]
 Template = Literal["taped_setlist", "chart_card", "tally_counter", "polaroid_outro"]
 Hair = Literal["hair_cap", "hair_messy"]
 BASE_PROPS = ["acoustic_guitar", "mic_stand"]
 BEAT_ORDER = ["hook", "setup", "conflict", "breakout", "irony_cta"]
+
+
+class SfxCueOut(BaseModel):
+    name: SfxName
+    offset_sec: float = Field(0.0, ge=0.0, description="Seconds after scene start")
+    volume: float = Field(0.6, ge=0.1, le=1.0, description="Relative volume 0.1-1.0")
+    trigger: str = Field("", description="Short beat description of what triggers this SFX")
 
 
 class Character(BaseModel):
@@ -71,6 +89,14 @@ class SceneOut(BaseModel):
     # 3D scene fields
     environment: Optional[Environment] = None
     camera: Optional[CameraPreset] = None
+    # Dynamic scene direction fields (applied to both 3D and 2D scenes)
+    emotion: Optional[Emotion] = Field(None, description="Dominant scene emotion for face decal & pacing")
+    energy: float = Field(0.5, ge=0.0, le=1.0, description="0.0 calm to 1.0 high energy")
+    camera_preset: Optional[CameraPreset] = Field(None, description="Do NOT repeat on two consecutive scenes")
+    character_action: Optional[CharacterAction] = Field(None, description="Do NOT repeat on two consecutive scenes")
+    insert_type: InsertType = Field("none", description="Contextual insert type for this beat")
+    lighting_mood: Optional[LightingMood] = Field(None, description="Lighting mood & color temperature")
+    sfx_cues: list[SfxCueOut] = Field(default_factory=list, description="Contextual SFX from assets/sfx/")
     characters: Optional[list[Character]] = None
     location_tag: Optional[str] = Field(None, description="CAPS 'CITY, YEAR', only if this scene's own event happened in exactly that city and year; otherwise null")
     # 2D insert fields (flat, so structured output stays simple; filled per template)
@@ -99,6 +125,29 @@ class NewProp(BaseModel):
     sculta: str = Field(description="Sculta-Pipe source following the conventions")
 
 
+class YouTubeMeta(BaseModel):
+    title: str = Field(description="Click-worthy YouTube title, <= 100 characters")
+    description: str = Field(description="YouTube description (include chapter markers for long-form)")
+    tags: list[str] = Field(default_factory=list, description="5-15 relevant search tags")
+    thumbnail_concept: str = Field(default="", description="Brief visual concept for the custom thumbnail")
+    thumbnail_text: str = Field(default="", description="2-4 bold words for the thumbnail overlay")
+
+
+class ChapterOut(BaseModel):
+    title: str = Field(description="Short chapter title")
+    start_scene_index: int = Field(description="1-based scene index where this chapter starts")
+    summary: str = Field(default="", description="1-sentence summary of the chapter")
+
+
+class ShortExtractOut(BaseModel):
+    title: str = Field(description="Hook title in CAPS")
+    title_accent: str = Field(default="", description="Short handwritten accent")
+    hook_reason: str = Field(default="", description="Why this 30-55s segment has high retention")
+    start_scene_index: int = Field(description="1-based start scene index in the master script")
+    end_scene_index: int = Field(description="1-based end scene index in the master script")
+    youtube: YouTubeMeta
+
+
 class StoryboardOut(BaseModel):
     title: str = Field(description="Hook header word(s) in CAPS, e.g. 'CREEP'")
     title_accent: str = Field(description="Short handwritten accent, e.g. 'explained'")
@@ -106,6 +155,12 @@ class StoryboardOut(BaseModel):
     song_artist: Optional[str] = Field(None, description="Artist of the recording the story is about (the original, not a cover, unless the cover IS the story)")
     scenes: list[SceneOut]
     new_props: list[NewProp] = Field(default_factory=list)
+    youtube: Optional[YouTubeMeta] = None
+
+
+class LongFormStoryboardOut(StoryboardOut):
+    chapters: list[ChapterOut] = Field(default_factory=list, description="4-7 chapters structuring the 5-10 min master script")
+    shorts: list[ShortExtractOut] = Field(default_factory=list, description="2-3 high-retention 30-55s Shorts extracted from the master script")
 
 
 # ---------------------------------------------------------------- prompt
@@ -140,6 +195,7 @@ VOICEOVER (the concatenated `narration` of all scenes):
 VISUALS (one scene per narration chunk):
 - Each scene's narration is 5-16 words (about 2-6 seconds of speech). 12-16 scenes total.
 - Visual reset rule: alternate `3d_scene` and `2d_insert`; never 3 scenes of the same type in a row.
+- Dynamic direction rule: for EVERY scene, set `emotion`, `energy` (0.0-1.0), `camera_preset`, `character_action`, `insert_type`, `lighting_mood`, and contextual `sfx_cues` (from chalk_ticks, counter_ticks, ding, marker_scribble, paper_slide, pop, shutter). NEVER use the same `camera_preset` or `character_action` on two consecutive scenes.
 - Scene 1 is a 3d_scene. The LAST scene is a 2d_insert `polaroid_outro` whose polaroid_caption is the
   comment-bait question and polaroid_cta is like "FOLLOW FOR THE NEXT SONG".
 - 3d_scene: minimalist peg-doll characters (1-3). Use `nameplate` for a real person the first time they appear.
@@ -268,12 +324,42 @@ def storyboard_config() -> types.GenerateContentConfig:
     )
 
 
+def _call_openai_compat(prompt: str, config: types.GenerateContentConfig, base_url: str, api_key: str, model: str) -> tuple[str, str]:
+    """Call OpenAI-compatible endpoints (DeepSeek or local Ollama) with JSON schema guidance."""
+    from openai import OpenAI
+
+    client = OpenAI(base_url=base_url, api_key=api_key, timeout=REQUEST_TIMEOUT_S)
+    sys_msg = (config.system_instruction or SYSTEM) + "\nReturn ONLY valid JSON matching the requested storyboard schema."
+    resp = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}],
+        response_format={"type": "json_object"},
+        temperature=0.7,
+    )
+    txt = resp.choices[0].message.content or ""
+    if not txt:
+        raise RuntimeError(f"Empty response from {model}")
+    return txt, model
+
+
 def call_gemini(prompt: str, log=print, config: types.GenerateContentConfig | None = None, raw: list | None = None,
                 max_s: float | None = None) -> tuple[str, str]:
-    """Return (text, model_used). Rotates keys on quota/5xx/timeouts, models on 404.
-    Default config = structured storyboard output; the fact-checker passes a grounded config."""
-    keys = _keys()
+    """Return (text, model_used). Routes to LLM_PROVIDER (gemini | deepseek | ollama); rotates Gemini keys."""
     config = config or storyboard_config()
+    provider = os.environ.get("LLM_PROVIDER", "gemini").strip().lower()
+    if provider == "ollama":
+        base = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+        model = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
+        return _call_openai_compat(prompt, config, base, "ollama", model)
+    if provider == "deepseek":
+        dk = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+        if not dk:
+            raise RuntimeError("LLM_PROVIDER=deepseek requires DEEPSEEK_API_KEY in .env")
+        base = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+        model = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
+        return _call_openai_compat(prompt, config, base, dk, model)
+
+    keys = _keys()
     errors: list[str] = []
     stop_at = time.monotonic() + min(_left(), max_s or float("inf"))
     # models that failed on every key earlier in this run go last (and unavailable ones are skipped)
@@ -403,7 +489,20 @@ def to_storyboard(sb: StoryboardOut, topic: str, model: str) -> dict:
     first_3d_id = None
     for i, s in enumerate(sb.scenes, 1):
         sid = f"scene_{i:02d}"
-        base = {"id": sid, "beat": s.beat, "narration": strip_cues(s.narration), "speech": " ".join(s.narration.split()), "type": s.type}
+        base = {
+            "id": sid,
+            "beat": s.beat,
+            "narration": strip_cues(s.narration),
+            "speech": " ".join(s.narration.split()),
+            "type": s.type,
+            "emotion": s.emotion,
+            "energy": s.energy,
+            "camera_preset": s.camera_preset or s.camera,
+            "character_action": s.character_action,
+            "insert_type": s.insert_type,
+            "lighting_mood": s.lighting_mood,
+            "sfx_cues": [c.model_dump() for c in (s.sfx_cues or [])],
+        }
         if i == 1:
             base["title_overlay"] = {"text": sb.title.upper(), "accent": sb.title_accent}
         if s.type == "3d_scene":
@@ -788,16 +887,100 @@ def generate_storyboard(topic: str, out_path: Path = BUILD / "storyboard.json", 
     storyboard["subject"] = subject
     storyboard["fact_check"] = fc
     storyboard["needs_review"] = bool(fc.get("issues")) or fc.get("status") == "unavailable"
+    if sb.youtube:
+        storyboard["youtube"] = sb.youtube.model_dump()
     out_path.write_text(json.dumps(storyboard, indent=2, ensure_ascii=False) + "\n", "utf-8")
     flag = "  NEEDS REVIEW" if storyboard["needs_review"] else ""
     log(f"  {model}: {len(storyboard['scenes'])} scenes, {storyboard['word_count']} words -> {out_path}{flag}")
     return out_path
 
 
+LONG_SYSTEM = SYSTEM + """
+
+LONG-FORM MASTER MODE (5-10 minutes, 16:9 landscape):
+- Target 750-1200 words total across 30-50 scenes.
+- Structure the narrative into 4-7 clear `chapters` (1-based `start_scene_index`).
+- Extract 2-3 high-retention `shorts` (each referencing a contiguous 30-55s slice via `start_scene_index` and `end_scene_index`), each with its own `youtube` metadata (`title` <= 100 chars, `description`, `tags`, `thumbnail_concept`, `thumbnail_text`).
+- Populate the top-level `youtube` metadata with `title` (<= 100 chars), `description` (including chapter markers), `tags`, `thumbnail_concept`, and `thumbnail_text`.
+"""
+
+
+def generate_long_storyboard(topic: str, out_dir: Path = BUILD, log=print, subject: str | None = None) -> dict[str, Path]:
+    """Generate a dual-format package: long-form master script + extracted Shorts + YouTube metadata."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    subject = (subject if subject is not None else os.environ.get("TOPIC_SUBJECT", "")).strip()
+    global _subject
+    _subject = subject
+    _start_budget(SCRIPT_BUDGET_S)
+
+    cfg = types.GenerateContentConfig(
+        system_instruction=LONG_SYSTEM,
+        response_mime_type="application/json",
+        response_schema=LongFormStoryboardOut,
+        temperature=0.8,
+    )
+    text, model = call_gemini(build_prompt(topic), log, config=cfg)
+    lb = LongFormStoryboardOut.model_validate_json(text)
+
+    long_sb = to_storyboard(lb, topic, model)
+    long_sb["subject"] = subject
+    long_sb["format"] = "long"
+    long_sb["chapters"] = [c.model_dump() for c in lb.chapters]
+    long_sb["youtube"] = lb.youtube.model_dump() if lb.youtube else {
+        "title": f"{lb.title} - {lb.title_accent}".strip(" -")[:100],
+        "description": topic,
+        "tags": [],
+        "thumbnail_concept": "",
+        "thumbnail_text": lb.title[:24],
+    }
+
+    long_path = out_dir / "storyboard_long.json"
+    long_path.write_text(json.dumps(long_sb, indent=2, ensure_ascii=False) + "\n", "utf-8")
+
+    # Build extracted Shorts storyboards (default to the first extracted slice as storyboard_short.json)
+    shorts_meta = []
+    for idx, sh in enumerate(lb.shorts[:3], 1):
+        s_start = max(0, sh.start_scene_index - 1)
+        s_end = min(len(long_sb["scenes"]), sh.end_scene_index)
+        slice_scenes = long_sb["scenes"][s_start:s_end]
+        if not slice_scenes:
+            continue
+        short_sb = {
+            "topic": topic,
+            "subject": subject,
+            "format": "short",
+            "model": model,
+            "title": sh.title,
+            "title_accent": sh.title_accent,
+            "hook_reason": sh.hook_reason,
+            "word_count": sum(words_in(s["narration"]) for s in slice_scenes),
+            "scenes": slice_scenes,
+            "new_props": [],
+            "song": long_sb.get("song"),
+            "youtube": sh.youtube.model_dump(),
+        }
+        sp = out_dir / f"storyboard_short_{idx}.json"
+        sp.write_text(json.dumps(short_sb, indent=2, ensure_ascii=False) + "\n", "utf-8")
+        shorts_meta.append({"index": idx, "path": str(sp), "youtube": sh.youtube.model_dump()})
+
+    meta_path = out_dir / "metadata.json"
+    meta_path.write_text(json.dumps({
+        "topic": topic,
+        "subject": subject,
+        "long": long_sb["youtube"],
+        "chapters": long_sb["chapters"],
+        "shorts": shorts_meta,
+    }, indent=2, ensure_ascii=False) + "\n", "utf-8")
+
+    log(f"  {model}: long-form ({len(long_sb['scenes'])} scenes, {len(lb.chapters)} chapters, {len(shorts_meta)} shorts) -> {long_path}")
+    return {"long": long_path, "metadata": meta_path}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Stage 1: Gemini storyboard")
     ap.add_argument("topic", nargs="?")
     ap.add_argument("--recheck", metavar="STORYBOARD", help="re-run only the fact-check on a saved storyboard.json")
+    ap.add_argument("--format", choices=["short", "long", "dual"], default="short", help="short (default), long, or dual")
     args = ap.parse_args()
     if args.recheck:
         fc = recheck_storyboard(Path(args.recheck))
@@ -805,7 +988,10 @@ def main() -> int:
         return 0
     if not args.topic:
         ap.error("topic is required (or use --recheck)")
-    generate_storyboard(args.topic)
+    if args.format in ("long", "dual"):
+        generate_long_storyboard(args.topic)
+    else:
+        generate_storyboard(args.topic)
     return 0
 
 

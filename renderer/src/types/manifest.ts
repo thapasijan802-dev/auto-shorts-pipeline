@@ -9,7 +9,29 @@ import { zColor } from "@remotion/zod-types";
 export const EMOTIONS = ["neutral", "melancholy", "angry", "singing", "happy"] as const;
 export const ACTIONS = ["idle", "nod", "sway", "strum_slow", "strum_fast", "sing"] as const;
 export const ENVIRONMENTS = ["dim_studio", "dark_stage", "doorway"] as const;
-export const CAMERA_PRESETS = ["static", "slow_push_in", "pull_back_crane"] as const;
+export const CAMERA_PRESETS = [
+  "static",
+  "slow_push_in",
+  "pull_back_crane",
+  "wide_establish",
+  "push_in",
+  "orbit_slow",
+  "dutch_dramatic",
+  "closeup_react",
+  "pan_to_insert",
+  "static_calm",
+] as const;
+export const CHARACTER_ACTIONS = [
+  "idle_talk",
+  "excited_bounce",
+  "strum_guitar",
+  "head_nod",
+  "dramatic_lean",
+  "shrug",
+  "wave",
+] as const;
+export const LIGHTING_MOODS = ["warm_stage", "cool_moody", "high_contrast", "golden_hour", "spotlight"] as const;
+export const INSERT_TYPES = ["none", "chart", "tally", "setlist", "polaroid"] as const;
 export const TEMPLATES = ["taped_setlist", "chart_card", "tally_counter", "polaroid_outro"] as const;
 
 export const characterSchema = z.object({
@@ -41,6 +63,13 @@ const baseScene = {
   title_overlay: titleOverlaySchema.nullable().optional(),
   /** yellow tape tag for a place/date, e.g. "ISRAEL, 1992" */
   location_tag: z.string().nullable().optional(),
+  /** dynamic scene direction fields */
+  emotion: z.enum(EMOTIONS).nullable().optional(),
+  energy: z.number().min(0).max(1).optional(),
+  camera_preset: z.enum(CAMERA_PRESETS).nullable().optional(),
+  character_action: z.enum(CHARACTER_ACTIONS).nullable().optional(),
+  insert_type: z.enum(INSERT_TYPES).optional(),
+  lighting_mood: z.enum(LIGHTING_MOODS).nullable().optional(),
 };
 
 export const scene3dSchema = z.object({
@@ -112,6 +141,11 @@ export const manifestSchema = z.object({
   fps: z.number().int().positive(),
   width: z.number().int().positive(),
   height: z.number().int().positive(),
+  aspect: z.enum(["portrait", "landscape"]).optional(),
+  format: z.enum(["short", "long"]).optional(),
+  chapters: z
+    .array(z.object({ title: z.string(), start_frame: z.number().int().nonnegative(), start_s: z.number().nonnegative() }))
+    .optional(),
   audio: z
     .object({
       voiceover: z.string().nullable().optional(),
@@ -153,6 +187,9 @@ export type Scene2D = z.infer<typeof scene2dSchema>;
 export type Character = z.infer<typeof characterSchema>;
 export type Emotion = (typeof EMOTIONS)[number];
 export type Action = (typeof ACTIONS)[number];
+export type CameraPreset = (typeof CAMERA_PRESETS)[number];
+export type CharacterAction = (typeof CHARACTER_ACTIONS)[number];
+export type LightingMood = (typeof LIGHTING_MOODS)[number];
 export type TapedSetlistData = z.infer<typeof tapedSetlistDataSchema>;
 export type ChartCardData = z.infer<typeof chartCardDataSchema>;
 export type TallyCounterData = z.infer<typeof tallyCounterDataSchema>;

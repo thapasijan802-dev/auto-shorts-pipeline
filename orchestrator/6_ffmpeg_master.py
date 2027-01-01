@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # works standalone, under `python -I`, and from main.py
-from audio_assets import ensure_placeholder_audio, ffmpeg_bin  # noqa: E402
+from audio_assets import ensure_placeholder_audio, ffmpeg_bin, resolve_sfx_cues  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -132,7 +132,7 @@ def build_premix(manifest: dict, out_wav: Path, stems: bool = False) -> dict:
     total_frames = manifest.get("duration_frames") or max(s["start_frame"] + s["duration_frames"] for s in manifest["scenes"])
     T = total_frames / fps
     vo = ROOT / manifest["audio"]["voiceover"]
-    cues = [c for c in manifest.get("sfx_cues", []) if (ROOT / c["file"]).exists()]
+    cues = resolve_sfx_cues(manifest.get("sfx_cues", []))
 
     # relative levels from measured loudness, so the duck depth is exact for any music file
     kind, music, music_lufs, bed_info = pick_music(manifest, T)
@@ -157,7 +157,9 @@ def build_premix(manifest: dict, out_wav: Path, stems: bool = False) -> dict:
     for i, c in enumerate(cues):
         inputs += ["-i", str(ROOT / c["file"])]
         ms = round(c["frame"] / fps * 1000)
-        g.append(f"[{i + 2}:a]{fmt},adelay={ms}:all=1,volume={c['gain_db']}dB[s{i}]")
+        pitch = float(c.get("pitch", 1.0))
+        pitch_f = f"asetrate={int(48000 * pitch)},aresample=48000," if abs(pitch - 1.0) > 0.005 else ""
+        g.append(f"[{i + 2}:a]{fmt},{pitch_f}adelay={ms}:all=1,volume={c['gain_db']}dB[s{i}]")
         labels.append(f"[s{i}]")
     if stems:
         g, labels = [x for x in g if not re.search(r"\[(vo|s\d+)\]$", x)], ["[bgm]"]
@@ -202,13 +204,46 @@ def master(manifest_path: Path = BUILD / "final_manifest.json", video: Path = BU
             "premix_lufs": float(m["input_i"]), **info, "final": final, "spec_ok": ok}
 
 
+def concat_chunks(chunks: list[Path], out_video: Path) -> Path:
+    """Concatenate ordered chunked .mp4 segments (stream copy, no re-encode)."""
+    if not chunks:
+        raise ValueError("no video chunks provided")
+    list_file = BUILD / "concat_chunks.txt"
+    lines = [f"file '{c.resolve().as_posix()}'" for c in chunks]
+    list_file.write_text("\n".join(lines) + "\n", "utf-8")
+    try:
+        _ff(["-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", "-y", str(out_video)])
+    finally:
+        list_file.unlink(missing_ok=True)
+    return out_video
+
+
+def extract_keyframes(video: Path, out_dir: Path, interval_s: float = 2.5) -> list[Path]:
+    """Extract 1 JPEG keyframe every `interval_s` seconds for QA inspection."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pattern = out_dir / "kf_%04d.jpg"
+    _ff(["-i", str(video), "-vf", f"fps=1/{interval_s:.2f}", "-q:v", "4", "-y", str(pattern)])
+    return sorted(out_dir.glob("kf_*.jpg"))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Stage 6: mix + master + mux")
     ap.add_argument("--manifest", default=str(BUILD / "final_manifest.json"))
     ap.add_argument("--video", default=str(BUILD / "raw_video.mp4"))
     ap.add_argument("--out", default=str(BUILD / "final_short.mp4"))
+    ap.add_argument("--chunks", nargs="*", help="ordered chunk .mp4 files to concatenate before mastering")
+    ap.add_argument("--keyframes-dir", default=None, help="optional directory to extract QA keyframes (1 frame / 2.5s)")
+    ap.add_argument("--keyframe-interval", type=float, default=2.5)
     a = ap.parse_args()
-    print(json.dumps(master(Path(a.manifest), Path(a.video), Path(a.out)), indent=2))
+    video = Path(a.video)
+    if a.chunks:
+        concat_chunks([Path(c) for c in a.chunks], video)
+    result = master(Path(a.manifest), video, Path(a.out))
+    if a.keyframes_dir:
+        kfs = extract_keyframes(Path(a.out), Path(a.keyframes_dir), a.keyframe_interval)
+        result["keyframes"] = len(kfs)
+        result["keyframes_dir"] = a.keyframes_dir
+    print(json.dumps(result, indent=2))
     return 0
 
 

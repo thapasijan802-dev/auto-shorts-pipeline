@@ -74,10 +74,11 @@ const StrikeThrough: React.FC<{ progress: number }> = ({ progress }) => {
   );
 };
 
-export const TapedSetlist: React.FC<{ data: Record<string, unknown> }> = ({ data }) => {
+export const TapedSetlist: React.FC<{ data: Record<string, unknown>; aspect?: "portrait" | "landscape" }> = ({ data, aspect = "portrait" }) => {
   const { title, items, cross_out_index } = tapedSetlistDataSchema.parse(data);
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isLand = aspect === "landscape";
 
   const drop = entrance(frame, fps, 0, 15);
   const cardY = interpolate(drop, [0, 1], [-420, 0]);
@@ -108,11 +109,11 @@ export const TapedSetlist: React.FC<{ data: Record<string, unknown> }> = ({ data
       <div
         style={{
           position: "relative",
-          width: 780,
-          padding: "110px 80px 100px",
+          width: isLand ? 860 : 780,
+          padding: isLand ? "72px 72px 64px" : "110px 80px 100px",
           background: `linear-gradient(170deg, ${COLORS.paper} 0%, #e9e2d1 100%)`,
           boxShadow: "0 30px 60px rgba(0,0,0,0.6), 0 6px 14px rgba(0,0,0,0.4)",
-          transform: `translateY(${cardY}px) translateX(${nudge}px) rotate(${cardRot}deg) scale(${drift})`,
+          transform: `translateY(${cardY}px) translateX(${nudge}px) rotate(${cardRot}deg) scale(${drift * (isLand ? 0.8 : 1)})`,
           fontFamily: MARKER,
           color: COLORS.ink,
         }}

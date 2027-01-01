@@ -3,3 +3,7 @@ google-genai==3.9.0
 edge-tts==7.4.2
 python-dotenv==1.2.4
 tzdata>=2024.1  # IANA zones for SCHEDULE_TZ on slim Linux images
+google-api-python-client>=2.140.0
+google-auth>=2.30.0
+google-auth-oauthlib>=1.2.0
+requests>=2.31.0

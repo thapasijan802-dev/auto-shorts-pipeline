@@ -1,6 +1,7 @@
 import React from "react";
 import { CalculateMetadataFunction, Composition } from "remotion";
 import { Short } from "./Short";
+import { LongForm } from "./LongForm";
 import { Manifest, manifestSchema } from "./types/manifest";
 import mockManifest from "./mock/final_manifest.mock.json";
 
@@ -23,17 +24,30 @@ const calculateMetadata: CalculateMetadataFunction<Manifest> = ({ props }) => {
 
 export const RemotionRoot: React.FC = () => {
   return (
-    <Composition
-      id="Short"
-      component={Short}
-      schema={manifestSchema}
-      defaultProps={mockManifest as Manifest}
-      calculateMetadata={calculateMetadata}
-      // Placeholders; overwritten by calculateMetadata.
-      durationInFrames={120}
-      fps={24}
-      width={1080}
-      height={1920}
-    />
+    <>
+      <Composition
+        id="Short"
+        component={Short}
+        schema={manifestSchema}
+        defaultProps={mockManifest as Manifest}
+        calculateMetadata={calculateMetadata}
+        // Placeholders; overwritten by calculateMetadata.
+        durationInFrames={120}
+        fps={30}
+        width={1080}
+        height={1920}
+      />
+      <Composition
+        id="LongForm"
+        component={LongForm}
+        schema={manifestSchema}
+        defaultProps={{ ...(mockManifest as Manifest), width: 1920, height: 1080, fps: 30, aspect: "landscape", format: "long" }}
+        calculateMetadata={calculateMetadata}
+        durationInFrames={120}
+        fps={30}
+        width={1920}
+        height={1080}
+      />
+    </>
   );
 };

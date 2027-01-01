@@ -7,21 +7,22 @@ import { COLORS, MARKER, MONTSERRAT } from "../lib/fonts";
  * Hook header (typography style 2): a thick white uppercase word at top-centre, with a gold
  * handwritten accent slapped on under it ("CREEP" + "explained").
  */
-export const TitleOverlay: React.FC<{ text: string; accent?: string | null }> = ({ text, accent }) => {
+export const TitleOverlay: React.FC<{ text: string; accent?: string | null; aspect?: "portrait" | "landscape" }> = ({ text, accent, aspect = "portrait" }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isLand = aspect === "landscape";
   const main = entrance(frame, fps, 0, 11);
   const acc = entrance(frame, fps, 7, 10);
 
   return (
     <AbsoluteFill style={{ pointerEvents: "none" }}>
-      <div style={{ position: "absolute", top: 170, width: "100%", textAlign: "center" }}>
+      <div style={{ position: "absolute", top: isLand ? 68 : 170, width: "100%", textAlign: "center" }}>
         <div
           style={{
             fontFamily: MONTSERRAT,
             fontWeight: 800,
-            // fit to ~960px: Montserrat 800 caps average ~0.8em per glyph
-            fontSize: Math.min(170, Math.floor(960 / (0.8 * Math.max(1, text.length)))),
+            // fit to ~960px (portrait) or ~1400px (landscape): Montserrat 800 caps average ~0.8em per glyph
+            fontSize: Math.min(isLand ? 120 : 170, Math.floor((isLand ? 1400 : 960) / (0.8 * Math.max(1, text.length)))),
             lineHeight: 1,
             letterSpacing: -2,
             color: COLORS.white,
@@ -39,7 +40,7 @@ export const TitleOverlay: React.FC<{ text: string; accent?: string | null }> = 
           <div
             style={{
               fontFamily: MARKER,
-              fontSize: 96,
+              fontSize: isLand ? 68 : 96,
               color: COLORS.gold,
               marginTop: -14,
               transform: `rotate(-6deg) translateX(90px) scale(${interpolate(acc, [0, 1], [0.6, 1])})`,

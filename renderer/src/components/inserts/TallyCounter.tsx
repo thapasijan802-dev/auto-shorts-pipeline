@@ -73,22 +73,23 @@ const RollingNumber: React.FC<{ count: number }> = ({ count }) => {
   );
 };
 
-export const TallyCounter: React.FC<{ data: Record<string, unknown> }> = ({ data }) => {
+export const TallyCounter: React.FC<{ data: Record<string, unknown>; aspect?: "portrait" | "landscape" }> = ({ data, aspect = "portrait" }) => {
   const { style, label, count, tag, suffix } = tallyCounterDataSchema.parse(data);
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isLand = aspect === "landscape";
   const inP = entrance(frame, fps, 0, 15);
 
   return (
     <Backdrop tone={style === "rolling" ? "black" : "warm"}>
-      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 60, opacity: inP, transform: `translateY(${interpolate(inP, [0, 1], [40, 0])}px)` }}>
-        <div style={{ fontFamily: MARKER, fontSize: 92, color: COLORS.white, textAlign: "center", maxWidth: 900, lineHeight: 1.15 }}>
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: isLand ? 36 : 60, opacity: inP, transform: `translateY(${interpolate(inP, [0, 1], [40, 0])}px) scale(${isLand ? 0.85 : 1})` }}>
+        <div style={{ fontFamily: MARKER, fontSize: isLand ? 76 : 92, color: COLORS.white, textAlign: "center", maxWidth: isLand ? 1280 : 900, lineHeight: 1.15 }}>
           <Accented text={label} />
         </div>
         {style === "tally" ? <TallyMarks count={count} /> : <RollingNumber count={count} />}
-        {suffix ? <div style={{ fontFamily: MARKER, fontSize: 70, color: COLORS.white, opacity: 0.9 }}>{suffix}</div> : null}
+        {suffix ? <div style={{ fontFamily: MARKER, fontSize: isLand ? 58 : 70, color: COLORS.white, opacity: 0.9 }}>{suffix}</div> : null}
       </div>
-      {tag ? <Nameplate text={tag} kind="place" delay={10} top={1420} left={140} /> : null}
+      {tag ? <Nameplate text={tag} kind="place" delay={10} top={isLand ? 820 : 1420} left={isLand ? 120 : 140} /> : null}
     </Backdrop>
   );
 };

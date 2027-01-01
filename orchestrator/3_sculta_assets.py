@@ -114,7 +114,7 @@ def load_hashes() -> dict[str, str]:
 
 
 # --------------------------------------------------------------------------- build
-def build_part(name: str, cmd: list[str]) -> dict:
+def build_part(name: str, cmd: list[str], preview: bool = True) -> dict:
     src = SRC_DIR / f"{name}.sculta"
     out = GLB_DIR / f"{name}.glb"
     tmp = GLB_DIR / f"{name}.tmp.glb"  # extension must stay .glb (sculta infers format)
@@ -130,7 +130,20 @@ def build_part(name: str, cmd: list[str]) -> dict:
         raise ScultaError(f"sculta failed for {name} (exit {proc.returncode}):\n{detail}")
     os.replace(tmp, out)  # atomic: never leave a half-written .glb in the cache
     tris = glb_triangles(out)
-    return {"name": name, "tris": tris, "kb": round(out.stat().st_size / 1024, 1), "over_budget": tris > TRI_BUDGET}
+    preview_path = None
+    if preview:
+        prev_dir = GLB_DIR / "previews"
+        prev_dir.mkdir(parents=True, exist_ok=True)
+        prev_png = prev_dir / f"{name}.png"
+        p_prev = subprocess.run(
+            [*cmd, "render", "--out", str(prev_png), str(src)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if p_prev.returncode == 0 and prev_png.exists():
+            preview_path = str(prev_png.relative_to(ROOT))
+    return {"name": name, "tris": tris, "kb": round(out.stat().st_size / 1024, 1), "over_budget": tris > TRI_BUDGET, "preview": preview_path}
 
 
 def write_new_props(doc: dict) -> list[str]:

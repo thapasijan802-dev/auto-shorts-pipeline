@@ -14,10 +14,11 @@ export const CHART_TIMING = { rowsStart: 6, rowStagger: 2, accentDelay: 10, acce
 
 const ROW_H = 118;
 
-export const ChartCard: React.FC<{ data: Record<string, unknown> }> = ({ data }) => {
+export const ChartCard: React.FC<{ data: Record<string, unknown>; aspect?: "portrait" | "landscape" }> = ({ data, aspect = "portrait" }) => {
   const { title, highlight, accent, neighbors } = chartCardDataSchema.parse(data);
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
+  const isLand = aspect === "landscape";
 
   const first = Math.max(1, highlight.rank - neighbors);
   const ranks = Array.from({ length: highlight.rank - first + 1 + neighbors }, (_, i) => first + i);
@@ -37,11 +38,11 @@ export const ChartCard: React.FC<{ data: Record<string, unknown> }> = ({ data })
     <Backdrop>
       <div
         style={{
-          width: 860,
-          padding: "70px 60px 80px",
+          width: isLand ? 960 : 860,
+          padding: isLand ? "46px 56px 54px" : "70px 60px 80px",
           background: `linear-gradient(175deg, ${COLORS.paper}, #e6dfcd)`,
           boxShadow: "0 30px 60px rgba(0,0,0,0.6)",
-          transform: `translateY(${interpolate(drop, [0, 1], [500, 0]) - focusY * (zoom - 1)}px) rotate(${interpolate(drop, [0, 1], [6, 1.5])}deg) scale(${zoom})`,
+          transform: `translateY(${interpolate(drop, [0, 1], [500, 0]) - focusY * (zoom - 1)}px) rotate(${interpolate(drop, [0, 1], [6, 1.5])}deg) scale(${zoom * (isLand ? 0.78 : 1)})`,
           color: COLORS.ink,
           fontFamily: MONTSERRAT,
         }}
